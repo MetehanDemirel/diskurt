@@ -268,6 +268,10 @@ impl App {
         for n in notices {
             self.toast("diskurt", &n, YELLOW);
         }
+        let audio_notes: Vec<String> = self.client.as_ref().and_then(|c| c.audio.as_ref()).map(|a| std::mem::take(&mut *a.shared.notices.lock())).unwrap_or_default();
+        for n in audio_notes {
+            self.toast("Stream sound", &n, YELLOW);
+        }
         for u in &users {
             register_avatar(ctx, u.id, &u.name, u.avatar.as_deref());
         }
@@ -1303,6 +1307,13 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let off = local_offset_secs();
                 let new_from = self.new_line.filter(|n| n.0 == cid).map(|n| n.1);
+                {
+                    let hk = egui::Id::new("msg-hover");
+                    let held: Option<u64> = ctx.data(|d| d.get_temp(hk));
+                    if held.map(|h| !msgs.iter().any(|m| m.id == h)).unwrap_or(true) || !ui.ui_contains_pointer() {
+                        ctx.data_mut(|d| d.insert_temp(hk.with("tb"), false));
+                    }
+                }
                 let mut prev: Option<&Message> = None;
                 let author_key = |m: &Message| if m.uid.is_empty() { format!("#{}", m.from) } else { m.uid.clone() };
                 for (mi, m) in msgs.iter().enumerate() {
@@ -1408,22 +1419,25 @@ impl App {
                                 }
                             }
                             if !m.reactions.is_empty() {
-                                ui.add_space(2.0);
+                                ui.add_space(4.0);
                                 ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                                     for (e, us) in &m.reactions {
-                                        let mine_r = us.contains(&my_id);
                                         let who: Vec<String> = us.iter().filter_map(|u| users.get(u).map(|u| u.name.clone())).collect();
-                                        let label = RichText::new(us.len().to_string()).size(13.0).color(if mine_r { th().strong } else { th().muted });
-                                        let b = match emoji::image(ui.ctx(), e) {
-                                            Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(Vec2::splat(18.0)), label),
-                                            None => egui::Button::new(RichText::new(format!("{e} {}", us.len())).size(13.0)),
-                                        }
-                                        .fill(if mine_r { th().accent.gamma_multiply(0.25) } else { th().panel })
-                                        .stroke(Stroke::new(1.0_f32, if mine_r { th().accent } else { th().border }))
-                                        .corner_radius(8.0);
-                                        if ui.add(b).on_hover_text(who.join(", ")).clicked() {
+                                        if reaction_pill(ui, e, us.len(), us.contains(&my_id)).on_hover_text(who.join(", ")).clicked() {
                                             acts.push(Act::Send(C2S::React { id: m.id, emoji: e.clone() }));
+                                            emoji::remember(&mut self.s.emoji_recent, e);
                                         }
+                                    }
+                                    // Discord's trailing "add reaction" pill, shown while the message is hovered
+                                    let hot = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("msg-hover"))) == Some(m.id);
+                                    let (r, resp) = ui.allocate_exact_size(Vec2::new(32.0, 26.0), Sense::click());
+                                    if hot || resp.hovered() {
+                                    ui.painter().rect_filled(r, 8.0, if resp.hovered() { th().active.to_opaque() } else { th().panel.to_opaque() });
+                                    ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::SMILE_PLUS, icon_font(15.0), if resp.hovered() { th().text } else { th().faint });
+                                    if resp.on_hover_text("Add Reaction").clicked() {
+                                        self.emoji_open = Some(emoji::Target::React(m.id));
+                                    }
                                     }
                                 });
                             }
@@ -1437,48 +1451,99 @@ impl App {
                         ctx.data_mut(|d| d.insert_temp(egui::Id::new("flash-msg"), (m.id, Instant::now())));
                     }
                     let flash = ctx.data(|d| d.get_temp::<(u64, Instant)>(egui::Id::new("flash-msg"))).filter(|(id, t)| *id == m.id && t.elapsed().as_secs_f32() < 1.6).is_some();
-                    let hovered = ui.rect_contains_pointer(rect) && self.profile_card.is_none();
-                    let hover_bg = th().bg.lerp_to_gamma(th().hover, 0.35);
-                    let bg = if flash { th().accent.gamma_multiply(0.25) } else if mentioned { YELLOW.gamma_multiply(0.07) } else if hovered { hover_bg } else { Color32::TRANSPARENT };
+                    // hover: the toolbar floats above the message, so once the pointer is on it keep
+                    // the message it belongs to (it overlaps the one above)
+                    let hover_key = egui::Id::new("msg-hover");
+                    let (held, on_toolbar): (Option<u64>, bool) = ctx.data(|d| (d.get_temp(hover_key), d.get_temp(hover_key.with("tb")).unwrap_or(false)));
+                    let over = ui.rect_contains_pointer(rect) && self.profile_card.is_none() && self.msg_menu.is_none();
+                    if over && !on_toolbar {
+                        ctx.data_mut(|d| d.insert_temp(hover_key, m.id));
+                    }
+                    let forced = self.ui_state_hover == Some(m.id);
+                    let menu_for_me = self.msg_menu.map(|x| x.0) == Some(m.id);
+                    let hovered = (over && !on_toolbar) || (on_toolbar && held == Some(m.id)) || forced || menu_for_me;
+                    // tints are mixed into the background colour itself: egui blends faint
+                    // translucent fills much brighter than they look on paper
+                    let amber = Color32::from_rgb(0xf0, 0xb2, 0x32);
+                    let base = th().bg;
+                    let hover_bg = base.lerp_to_gamma(if th().dark { Color32::BLACK } else { Color32::from_gray(120) }, if th().dark { 0.07 } else { 0.05 });
+                    let bg = if flash { base.lerp_to_gamma(th().accent, 0.18) } else if mentioned { base.lerp_to_gamma(amber, if hovered { 0.11 } else { 0.08 }) } else if hovered { hover_bg } else { Color32::TRANSPARENT };
                     if flash {
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     }
                     ui.painter().set(bg_idx, egui::Shape::rect_filled(rect, 0.0, bg));
                     if mentioned {
-                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), 0.0, YELLOW);
+                        ui.painter().rect_filled(Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height())), 0.0, amber);
                     }
                     // right-click anywhere on a message: its menu
                     if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
                         self.msg_menu = ctx.pointer_interact_pos().map(|p| (m.id, p));
                     }
                     let picker_open = self.emoji_open == Some(emoji::Target::React(m.id));
-                    if hovered || picker_open {
-                        // small toolbar: react, reply, more (the rest lives in the right-click menu)
-                        let tb = Rect::from_min_size(egui::pos2(rect.right() - 140.0, rect.top() - 14.0), Vec2::new(122.0, 32.0));
-                        let mut tbui = ui.new_child(egui::UiBuilder::new().max_rect(tb).layout(egui::Layout::right_to_left(egui::Align::Center)));
-                        egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(1.0).show(&mut tbui, |ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            {
-                                let more = icon_btn(ui, ic::MORE, th().muted, "More");
-                                if more.clicked() {
-                                    self.msg_menu = Some((m.id, more.rect.left_bottom()));
-                                }
-                                if icon_btn(ui, ic::REPLY, th().muted, "Reply").clicked() {
-                                    self.reply_to = Some(m.id);
-                                    self.editing = None;
-                                    self.focus_composer = true;
-                                }
-                                let r = icon_btn(ui, ic::SMILE_PLUS, th().muted, "Add reaction");
-                                if r.clicked() {
-                                    self.emoji_open = if picker_open { None } else { Some(emoji::Target::React(m.id)) };
-                                }
-                                if picker_open {
-                                    if let Some(e) = self.emoji_picker(ui.ctx(), r.rect.left_bottom() + Vec2::new(-320.0, 4.0)) {
-                                        acts.push(Act::Send(C2S::React { id: m.id, emoji: e }));
+                    if (hovered && !menu_for_me) || picker_open {
+                        // Discord's hover bar: 3 quick reactions | react, reply, forward, more
+                        let quick = emoji::quick(&self.s.emoji_recent, 3);
+                        let n = quick.len() as f32 + 4.0;
+                        let size = Vec2::new(n * 32.0 + 8.0 + 9.0, 36.0);
+                        let clip = ui.clip_rect();
+                        let y = (rect.top() - 18.0).max(clip.top() + 4.0);
+                        let tb_pos = egui::pos2(rect.right() - 20.0 - size.x, y);
+                        let mut react_btn: Option<Rect> = None;
+                        let area = egui::Area::new(egui::Id::new("msg-toolbar")).fixed_pos(tb_pos).order(egui::Order::Middle).show(ctx, |ui| {
+                            egui::Frame::new().fill(th().card.to_opaque()).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).inner_margin(2.0).shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) }).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    for e in &quick {
+                                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(r, 6.0, th().active.to_opaque());
+                                        }
+                                        emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(if resp.hovered() { 22.0 } else { 20.0 })), e);
+                                        if resp.on_hover_text(emoji::def(e).map(|d| format!(":{}:", d.names[0])).unwrap_or_default()).clicked() {
+                                            acts.push(Act::Send(C2S::React { id: m.id, emoji: e.clone() }));
+                                            emoji::remember(&mut self.s.emoji_recent, e);
+                                        }
                                     }
+                                    ui.add_space(4.0);
+                                    let (sep, _) = ui.allocate_exact_size(Vec2::new(1.0, 22.0), Sense::hover());
+                                    ui.painter().rect_filled(sep, 0.0, th().border.to_opaque());
+                                    ui.add_space(4.0);
+                                    let r = icon_btn(ui, ic::SMILE_PLUS, th().muted, "Add Reaction");
+                                    if r.clicked() {
+                                        self.emoji_open = if picker_open { None } else { Some(emoji::Target::React(m.id)) };
+                                    }
+                                    react_btn = Some(r.rect);
+                                    if icon_btn(ui, ic::REPLY, th().muted, "Reply").clicked() {
+                                        self.reply_to = Some(m.id);
+                                        self.editing = None;
+                                        self.focus_composer = true;
+                                    }
+                                    if icon_btn(ui, ic::FORWARD, th().muted, "Forward").clicked() {
+                                        let path = m.file.as_ref().and_then(|f| files.downloads.lock().get(&f.id).filter(|t| t.finished.load(Ordering::Relaxed)).and_then(|t| t.path.clone()));
+                                        self.forward = Some((m.text.clone(), path));
+                                    }
+                                    let more = icon_btn(ui, ic::MORE, th().muted, "More");
+                                    if more.clicked() {
+                                        self.msg_menu = Some((m.id, more.rect.left_bottom() + Vec2::new(-200.0, 4.0)));
+                                    }
+                                });
+                            });
+                        });
+                        let on_tb = ctx.pointer_hover_pos().map(|p| area.response.rect.expand(2.0).contains(p)).unwrap_or(false);
+                        ctx.data_mut(|d| d.insert_temp(hover_key.with("tb"), on_tb));
+                        if picker_open {
+                            if let Some(rb) = react_btn {
+                                if let Some(e) = self.emoji_picker(ctx, rb.left_bottom() + Vec2::new(-380.0, 6.0)) {
+                                    acts.push(Act::Send(C2S::React { id: m.id, emoji: e }));
                                 }
                             }
-                        });
+                        }
+                    } else if held == Some(m.id) && !over {
+                        // pointer left this message and isn't on its toolbar
+                        let on_tb = ctx.data(|d| d.get_temp::<bool>(hover_key.with("tb")).unwrap_or(false));
+                        if !on_tb {
+                            ctx.data_mut(|d| d.remove::<u64>(hover_key));
+                        }
                     }
                 }
                 ui.add_space(14.0);
@@ -1576,59 +1641,61 @@ impl App {
             if let Some(url) = self.gif_url.take() {
                 acts.push(Act::Send(C2S::Send { channel: cid, text: url, reply_to: self.reply_to.take() }));
             }
-            // suggestions for the word being typed
+            // autocomplete for the word being typed: @members, :emoji:, #channels
             let last_word = self.chat_input.rsplit([' ', '\n']).next().unwrap_or("").to_string();
-            if last_word.starts_with('@') {
-                let q = last_word[1..].to_lowercase();
-                let names: Vec<String> = self.client.as_ref().map(|c| c.session.lock().users.values().map(|u| u.name.clone()).collect()).unwrap_or_default();
-                let mut hits: Vec<String> = names.into_iter().filter(|n| n.to_lowercase().starts_with(&q)).take(6).collect();
-                for extra in ["everyone", "here"] {
-                    if extra.starts_with(&q) {
-                        hits.push(extra.into());
-                    }
+            let (title, items) = self.suggestions(&last_word);
+            let ac_key = egui::Id::new("autocomplete");
+            let mut ac_sel: usize = ui.ctx().data(|d| d.get_temp(ac_key)).unwrap_or(0);
+            if ac_sel >= items.len() {
+                ac_sel = 0;
+            }
+            let composer_focused = ui.ctx().memory(|m| m.has_focus(egui::Id::new("composer")));
+            let mut ac_pick: Option<String> = None;
+            if !items.is_empty() && composer_focused {
+                let (up, down, accept) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    )
+                });
+                if up {
+                    ac_sel = if ac_sel == 0 { items.len() - 1 } else { ac_sel - 1 };
                 }
-                if !hits.is_empty() {
-                    egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(6.0).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(semibold("MEMBERS", 11.0).color(th().faint));
-                        for h in hits {
-                            if ui.add(egui::Button::new(RichText::new(format!("@{h}")).color(th().text)).frame(false)).clicked() {
-                                let cut = self.chat_input.len() - last_word.len();
-                                self.chat_input.truncate(cut);
-                                self.chat_input.push_str(&format!("@{h} "));
-                                self.focus_composer = true;
+                if down {
+                    ac_sel = (ac_sel + 1) % items.len();
+                }
+                if accept {
+                    ac_pick = Some(items[ac_sel].insert.clone());
+                }
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(ac_key, ac_sel));
+            let mut send_now = false;
+            self.pending_tray(ui);
+            let bar = egui::Frame::new().fill(th().card.to_opaque().lerp_to_gamma(th().bg.to_opaque(), 0.25)).corner_radius(8.0).inner_margin(egui::Margin { left: 6, right: 8, top: 5, bottom: 5 }).show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // "+": upload menu
+                    let plus = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click()).1.on_hover_text("Upload");
+                    let pc = plus.rect.center();
+                    ui.painter().circle_filled(pc, 11.0, if plus.hovered() { th().strong } else { th().muted });
+                    ui.painter().text(pc, Align2::CENTER_CENTER, ic::PLUS, icon_font(15.0), th().card.to_opaque());
+                    let pid = egui::Id::new("composer-plus");
+                    if plus.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(pid));
+                    }
+                    egui::popup_above_or_below_widget(ui, pid, &plus, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                        ui.set_min_width(220.0);
+                        if menu_item(ui, ic::FILE, "Upload a File", th().text) {
+                            acts.push(Act::Attach(cid));
+                        }
+                        if menu_item(ui, ic::FOLDER, "Upload a Folder", th().text) {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                self.pending.push(dir);
                             }
                         }
                     });
-                }
-            }
-            let sugg = emoji::suggest(&last_word);
-            if !sugg.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    for (k, v) in sugg {
-                        let label = RichText::new(k.clone()).size(12.5);
-                        let b = match emoji::image(ui.ctx(), v) {
-                            Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(Vec2::splat(18.0)), label),
-                            None => egui::Button::new(format!("{v} {k}")),
-                        };
-                        if ui.add(b.fill(th().panel)).clicked() {
-                            let cut = self.chat_input.len() - last_word.len();
-                            self.chat_input.truncate(cut);
-                            self.chat_input.push_str(v);
-                            self.chat_input.push(' ');
-                            self.focus_composer = true;
-                        }
-                    }
-                });
-            }
-            let mut send_now = false;
-            self.pending_tray(ui);
-            egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 8, right: 8, top: 7, bottom: 7 }).show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    if icon_btn(ui, ic::PAPERCLIP, th().muted, "Send files or a folder (or drag them in, or Ctrl+V)").clicked() {
-                        acts.push(Act::Attach(cid));
-                    }
-                    let edit_w = ui.available_width() - 86.0;
+                    let edit_w = ui.available_width() - 76.0;
                     let id = egui::Id::new("composer");
                     let (r, enter) = chat::composer_edit(ui, id, &mut self.chat_input, &format!("Message #{ch_name}"), edit_w);
                     if self.focus_composer {
@@ -1654,21 +1721,47 @@ impl App {
                         }
                     }
                     let open = self.emoji_open == Some(emoji::Target::Composer);
-                    let er = icon_btn(ui, ic::SMILE, if open { th().text } else { th().muted }, "Emoji & GIFs");
+                    let gif_on = open && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("gif-tab")).unwrap_or(false));
+                    let gr = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click()).1.on_hover_text("GIFs");
+                    if gr.hovered() {
+                        ui.painter().rect_filled(gr.rect, 6.0, th().active);
+                    }
+                    ui.painter().rect_stroke(Rect::from_center_size(gr.rect.center(), Vec2::new(20.0, 14.0)), 3.0, Stroke::new(1.6_f32, if gr.hovered() || gif_on { th().text } else { th().muted }), egui::StrokeKind::Inside);
+                    ui.painter().text(gr.rect.center(), Align2::CENTER_CENTER, "GIF", bold_font(8.5), if gr.hovered() || gif_on { th().text } else { th().muted });
+                    if gr.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("gif-tab"), true));
+                        self.emoji_open = if gif_on { None } else { Some(emoji::Target::Composer) };
+                        if self.gif_search.lock().results.is_empty() && !self.s.klipy_key.is_empty() {
+                            crate::gifs::run(&self.s.klipy_key, "", self.gif_search.clone(), ui.ctx().clone());
+                        }
+                    }
+                    let er = icon_btn(ui, ic::SMILE, if open && !gif_on { th().text } else { th().muted }, "Emoji");
                     if er.clicked() {
-                        self.emoji_open = if open { None } else { Some(emoji::Target::Composer) };
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("gif-tab"), false));
+                        self.emoji_open = if open && !gif_on { None } else { Some(emoji::Target::Composer) };
                     }
                     if open {
-                        if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-360.0, -440.0)) {
+                        if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-440.0, -460.0)) {
                             self.chat_input.push_str(&e);
                             self.focus_composer = true;
                         }
                     }
-                    if icon_btn(ui, ic::SEND, if self.chat_input.trim().is_empty() { th().faint } else { th().accent }, "Send (Enter) · new line: Shift+Enter").clicked() {
-                        send_now = true;
-                    }
                 });
             });
+            if !items.is_empty() && composer_focused {
+                let bar_rect = bar.response.rect;
+                if let Some(ins) = autocomplete_popup(ui.ctx(), bar_rect, title, &items, ac_sel) {
+                    ac_pick = Some(ins);
+                }
+            }
+            if let Some(ins) = ac_pick {
+                let cut = self.chat_input.len() - last_word.len();
+                self.chat_input.truncate(cut);
+                self.chat_input.push_str(&ins);
+                self.chat_input.push(' ');
+                self.focus_composer = true;
+                send_now = false;
+            }
             if send_now {
                 for p in std::mem::take(&mut self.pending) {
                     self.share_path(cid, p);
@@ -1711,80 +1804,103 @@ impl App {
         let path = m.file.as_ref().and_then(|f| files.downloads.lock().get(&f.id).filter(|t| t.finished.load(Ordering::Relaxed) && t.error.lock().is_none()).and_then(|t| t.path.clone()));
         let is_image = m.file.as_ref().map(|f| crate::files::kind(&f.name) == "image").unwrap_or(false);
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let quick = emoji::quick(&self.s.emoji_recent, 4);
         let area = egui::Area::new(egui::Id::new("msg-menu")).fixed_pos(pos).constrain(true).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.set_min_width(200.0);
-                let item = |ui: &mut egui::Ui, glyph: &str, label: &str, col: Color32| -> bool {
-                    let r = ui.add(egui::Button::new(RichText::new(format!("{glyph}   {label}")).family(FontFamily::Name("icons".into())).size(13.5).color(col)).frame(false).min_size(Vec2::new(190.0, 28.0)));
-                    r.clicked()
-                };
-                if item(ui, ic::SMILE_PLUS, "Add reaction", th().text) {
+            menu_frame(ui, |ui| {
+                ui.set_width(204.0);
+                // quick reactions
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for e in &quick {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(47.0, 44.0), Sense::click());
+                        ui.painter().rect_filled(r, 8.0, if resp.hovered() { th().active.to_opaque() } else { th().panel.to_opaque() });
+                        emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(if resp.hovered() { 26.0 } else { 24.0 })), e);
+                        if resp.clicked() {
+                            acts.push(Act::Send(C2S::React { id: m.id, emoji: e.clone() }));
+                            emoji::remember(&mut self.s.emoji_recent, e);
+                            close = true;
+                        }
+                    }
+                });
+                menu_sep(ui);
+                if menu_item(ui, ic::CHEVRON_RIGHT, "Add Reaction", th().text) {
                     self.emoji_open = Some(emoji::Target::React(m.id));
                     close = true;
                 }
-                if item(ui, ic::REPLY, "Reply", th().text) {
+                menu_sep(ui);
+                if mine && m.file.is_none() && menu_item(ui, ic::PENCIL, "Edit Message", th().text) {
+                    self.editing = Some(m.id);
+                    self.reply_to = None;
+                    self.chat_input = m.text.clone();
+                    self.focus_composer = true;
+                    close = true;
+                }
+                if menu_item(ui, ic::REPLY, "Reply", th().text) {
                     self.reply_to = Some(m.id);
                     self.editing = None;
                     self.focus_composer = true;
                     close = true;
                 }
-                if item(ui, ic::FORWARD, "Forward", th().text) {
+                if menu_item(ui, ic::FORWARD, "Forward", th().text) {
                     self.forward = Some((m.text.clone(), path.clone()));
                     close = true;
                 }
-                ui.separator();
-                if !m.text.is_empty() && item(ui, ic::COPY, "Copy text", th().text) {
+                menu_sep(ui);
+                if !m.text.is_empty() && menu_item(ui, ic::COPY, "Copy Text", th().text) {
                     ctx.copy_text(m.text.clone());
-                    self.toasts.push(("Copied".into(), String::new(), Instant::now(), th().accent));
+                    self.toast("Copied", "", th().accent);
                     close = true;
                 }
                 if let (true, Some(p)) = (is_image, &path) {
-                    if item(ui, ic::IMAGE, "Copy image", th().text) {
+                    if menu_item(ui, ic::IMAGE, "Copy Image", th().text) {
                         let ok = crate::clipboard::copy_image(p);
-                        self.toasts.push((if ok { "Image copied" } else { "Couldn't copy the image" }.into(), String::new(), Instant::now(), if ok { th().accent } else { RED }));
+                        self.toast(if ok { "Image copied" } else { "Couldn't copy the image" }, "", if ok { th().accent } else { RED });
                         close = true;
                     }
                 }
                 for url in crate::preview::links(&m.text).into_iter().take(1) {
-                    if item(ui, ic::EXTERNAL, "Copy link", th().text) {
+                    if menu_item(ui, ic::EXTERNAL, "Copy Link", th().text) {
                         ctx.copy_text(url);
                         close = true;
                     }
                 }
+                if (mine || i_mod) && menu_item(ui, ic::PIN, if m.pinned { "Unpin Message" } else { "Pin Message" }, th().text) {
+                    acts.push(Act::Send(C2S::Pin { id: m.id, on: !m.pinned }));
+                    close = true;
+                }
+                if menu_item(ui, ic::BELL, "Mark Unread", th().text) {
+                    // the red "NEW" line moves to this message
+                    self.new_line = Some((m.channel, m.id));
+                    close = true;
+                }
                 if let (Some(p), Some(f)) = (&path, &m.file) {
-                    ui.separator();
-                    if item(ui, ic::DOWNLOAD, "Save as…", th().text) {
+                    menu_sep(ui);
+                    if menu_item(ui, ic::DOWNLOAD, "Save As…", th().text) {
                         if let Some(dst) = rfd::FileDialog::new().set_file_name(&f.name).save_file() {
                             let _ = std::fs::copy(p, dst);
                         }
                         close = true;
                     }
-                    if item(ui, ic::EXTERNAL, "Open", th().text) {
+                    if menu_item(ui, ic::EXTERNAL, "Open", th().text) {
                         media::open_with_default(p);
                         close = true;
                     }
-                    if item(ui, ic::FOLDER, "Show in folder", th().text) {
+                    if menu_item(ui, ic::FOLDER, "Show in Folder", th().text) {
                         let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
                         close = true;
                     }
                 }
                 if mine || i_mod {
-                    ui.separator();
-                    if item(ui, ic::PIN, if m.pinned { "Unpin" } else { "Pin message" }, th().text) {
-                        acts.push(Act::Send(C2S::Pin { id: m.id, on: !m.pinned }));
-                        close = true;
-                    }
-                    if mine && m.file.is_none() && item(ui, ic::PENCIL, "Edit", th().text) {
-                        self.editing = Some(m.id);
-                        self.reply_to = None;
-                        self.chat_input = m.text.clone();
-                        self.focus_composer = true;
-                        close = true;
-                    }
-                    if item(ui, ic::TRASH, "Delete", RED) {
+                    menu_sep(ui);
+                    if menu_item(ui, ic::TRASH, "Delete Message", RED) {
                         acts.push(Act::Send(C2S::Delete { id: m.id }));
                         close = true;
                     }
+                }
+                menu_sep(ui);
+                if menu_item(ui, ic::HASH, "Copy Message ID", th().text) {
+                    ctx.copy_text(m.id.to_string());
+                    close = true;
                 }
             });
         });
@@ -1799,93 +1915,196 @@ impl App {
     pub(super) fn emoji_picker(&mut self, ctx: &egui::Context, pos: Pos2) -> Option<String> {
         let mut picked: Option<String> = None;
         let screen = ctx.screen_rect();
-        let (w, h) = (360.0, 430.0);
+        const CELL: f32 = 40.0;
+        const COLS: usize = 9;
+        const SIDE: f32 = 48.0;
+        let (w, h) = (SIDE + CELL * COLS as f32 + 26.0, 448.0);
         let pos = egui::pos2(pos.x.clamp(8.0, screen.right() - w - 20.0), pos.y.clamp(8.0, screen.bottom() - h - 20.0));
         let can_gif = matches!(self.emoji_open, Some(emoji::Target::Composer) | Some(emoji::Target::Dm));
         let mut close = false;
+        let recent = self.s.emoji_recent.clone();
         let area = egui::Area::new(egui::Id::new("emoji-picker")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).inner_margin(10.0).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
+            egui::Frame::new().fill(th().card.to_opaque()).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
                 ui.set_width(w);
+                ui.set_height(h);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let gif_tab = can_gif && ctx.data(|d| d.get_temp::<bool>(egui::Id::new("gif-tab")).unwrap_or(false));
-                if can_gif {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!gif_tab, semibold("Emoji", 13.0)).clicked() {
-                            ctx.data_mut(|d| d.insert_temp(egui::Id::new("gif-tab"), false));
-                        }
-                        if ui.selectable_label(gif_tab, semibold("GIFs", 13.0)).clicked() {
-                            ctx.data_mut(|d| d.insert_temp(egui::Id::new("gif-tab"), true));
-                            if self.gif_search.lock().results.is_empty() && !self.s.klipy_key.is_empty() {
-                                crate::gifs::run(&self.s.klipy_key, "", self.gif_search.clone(), ctx.clone());
-                            }
-                        }
-                    });
-                    ui.separator();
-                }
-                if gif_tab {
-                    self.gif_panel(ui, &mut close);
-                    return;
-                }
-                if matches!(self.emoji_open, Some(emoji::Target::React(_))) {
-                    ui.horizontal(|ui| {
-                        for e in emoji::QUICK {
-                            let (rr, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(rr, 6.0, th().active);
-                            }
-                            emoji::paint(ui, Rect::from_center_size(rr.center(), Vec2::splat(26.0)), e);
-                            if resp.clicked() {
-                                picked = Some(e.to_string());
-                            }
-                        }
-                    });
-                }
-                let r = ui.add(egui::TextEdit::singleline(&mut self.emoji_query).hint_text("Search emoji").desired_width(f32::INFINITY));
-                if ui.memory(|m| m.focused().is_none()) {
-                    r.request_focus();
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 1.0;
-                    for (i, (ic_e, name)) in emoji::CATEGORIES.iter().enumerate() {
-                        let sel = self.emoji_cat == i && self.emoji_query.is_empty();
-                        let (rr, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                        if sel || resp.hovered() {
-                            ui.painter().rect_filled(rr, 6.0, if sel { th().active } else { th().hover });
-                        }
-                        emoji::paint(ui, Rect::from_center_size(rr.center(), Vec2::splat(22.0)), ic_e);
-                        if resp.on_hover_text(*name).clicked() {
-                            self.emoji_cat = i;
-                            self.emoji_query.clear();
-                        }
-                    }
-                });
-                ui.separator();
-                let list: Vec<&'static emoji::Def> = if self.emoji_query.trim().is_empty() { emoji::in_category(self.emoji_cat).collect() } else { emoji::search(&self.emoji_query) };
-                let per_row = 9usize;
-                let rows = list.len().div_ceil(per_row);
-                egui::ScrollArea::vertical().drag_to_scroll(false).id_salt(("emoji-grid", self.emoji_cat)).max_height(300.0).auto_shrink([false, false]).show_rows(ui, 38.0, rows, |ui, range| {
-                    for row_i in range {
+                // header: tabs + search
+                egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 12, bottom: 10 }).show(ui, |ui| {
+                    ui.set_width(w - 28.0);
+                    if can_gif {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(1.0, 1.0);
-                            for d in list.iter().skip(row_i * per_row).take(per_row) {
-                                let (rr, resp) = ui.allocate_exact_size(Vec2::splat(37.0), Sense::click());
-                                if resp.hovered() {
-                                    ui.painter().rect_filled(rr, 6.0, th().active);
-                                }
-                                if !emoji::paint(ui, Rect::from_center_size(rr.center(), Vec2::splat(if resp.hovered() { 30.0 } else { 28.0 })), &d.ch) {
-                                    ui.painter().text(rr.center(), Align2::CENTER_CENTER, &d.ch, FontId::proportional(20.0), th().text);
-                                }
-                                if resp.on_hover_text(format!(":{}:", d.names[0])).clicked() {
-                                    picked = Some(d.ch.clone());
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for (gif, label) in [(true, "GIFs"), (false, "Emoji")] {
+                                let on = gif_tab == gif;
+                                let b = egui::Button::new(semibold(label, 14.0).color(if on { th().strong } else { th().muted })).fill(if on { th().active } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(4.0).min_size(Vec2::new(0.0, 28.0));
+                                if ui.add(b).clicked() {
+                                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("gif-tab"), gif));
+                                    if gif && self.gif_search.lock().results.is_empty() && !self.s.klipy_key.is_empty() {
+                                        crate::gifs::run(&self.s.klipy_key, "", self.gif_search.clone(), ctx.clone());
+                                    }
                                 }
                             }
                         });
+                        ui.add_space(10.0);
+                    }
+                    if !gif_tab {
+                        let r = chat::search_box(ui, &mut self.emoji_query, "Find the perfect emoji", w - 28.0);
+                        if ui.memory(|m| m.focused().is_none()) {
+                            r.request_focus();
+                        }
                     }
                 });
-                if list.is_empty() {
-                    ui.label(RichText::new("No emoji found").color(th().muted));
+                if gif_tab {
+                    egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 0, bottom: 10 }).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        self.gif_panel(ui, &mut close);
+                    });
+                    return;
+                }
+                ui.painter().line_segment([ui.cursor().left_top(), ui.cursor().left_top() + Vec2::new(w, 0.0)], Stroke::new(1.0_f32, th().border.to_opaque()));
+                let body_h = ui.available_height() - 48.0;
+                let mut hovered: Option<&'static emoji::Def> = None;
+                let query = self.emoji_query.trim().to_string();
+                // sections: frequently used, then the Unicode categories
+                let recent_defs: Vec<&'static emoji::Def> = recent.iter().filter_map(|e| emoji::def(e)).take(COLS * 2).collect();
+                let mut sections: Vec<(usize, &str, Vec<&'static emoji::Def>)> = Vec::new();
+                if query.is_empty() {
+                    if !recent_defs.is_empty() {
+                        sections.push((usize::MAX, "Frequently Used", recent_defs));
+                    }
+                    for (i, (_, name)) in emoji::CATEGORIES.iter().enumerate() {
+                        sections.push((i, name, emoji::in_category(i).collect()));
+                    }
+                } else {
+                    sections.push((usize::MAX - 1, "Search results", emoji::search(&query)));
+                }
+                // flatten into rows: a header row then the emoji rows of each section
+                enum Row<'a> {
+                    Head(usize, &'a str),
+                    Grid(usize, &'a [&'static emoji::Def]),
+                }
+                let mut rows: Vec<Row> = Vec::new();
+                for (cat, name, list) in &sections {
+                    if query.is_empty() {
+                        rows.push(Row::Head(*cat, name));
+                    }
+                    for chunk in list.chunks(COLS) {
+                        rows.push(Row::Grid(*cat, chunk));
+                    }
+                }
+                let scroll_id = egui::Id::new("emoji-scroll");
+                let jump: Option<f32> = ctx.data_mut(|d| d.remove_temp::<f32>(scroll_id.with("jump")));
+                ui.horizontal_top(|ui| {
+                    // category rail
+                    let (side, _) = ui.allocate_exact_size(Vec2::new(SIDE, body_h), Sense::hover());
+                    ui.painter().rect_filled(side, egui::CornerRadius::ZERO, th().panel.to_opaque());
+                    let mut y = side.top() + 8.0;
+                    let mut targets: Vec<(usize, &str, Rect)> = Vec::new();
+                    if !recent.is_empty() && query.is_empty() {
+                        targets.push((usize::MAX, "\u{1f552}", Rect::from_center_size(egui::pos2(side.center().x, y + 16.0), Vec2::splat(32.0))));
+                        y += 36.0;
+                    }
+                    for (i, (ic_e, _)) in emoji::CATEGORIES.iter().enumerate() {
+                        targets.push((i, ic_e, Rect::from_center_size(egui::pos2(side.center().x, y + 16.0), Vec2::splat(32.0))));
+                        y += 36.0;
+                    }
+                    let sel_cat: usize = ctx.data(|d| d.get_temp(scroll_id.with("cat"))).unwrap_or(usize::MAX);
+                    for (cat, ic_e, r) in &targets {
+                        let resp = ui.interact(*r, egui::Id::new(("emoji-cat", *cat)), Sense::click());
+                        let sel = *cat == sel_cat && query.is_empty();
+                        if sel || resp.hovered() {
+                            ui.painter().rect_filled(*r, 6.0, if sel { th().active.to_opaque() } else { th().hover.to_opaque() });
+                        }
+                        let tint = if sel || resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
+                        if let Some(img) = emoji::image(ui.ctx(), ic_e) {
+                            img.tint(tint).paint_at(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)));
+                        }
+                        if resp.clicked() {
+                            self.emoji_query.clear();
+                            // scroll to that section's header
+                            let mut off = 0.0;
+                            for row in &rows {
+                                match row {
+                                    Row::Head(c, _) if c == cat => break,
+                                    _ => off += CELL,
+                                }
+                            }
+                            ctx.data_mut(|d| d.insert_temp(scroll_id.with("jump"), off));
+                        }
+                    }
+                    // grid
+                    ui.add_space(8.0);
+                    let mut sa = egui::ScrollArea::vertical().id_salt(scroll_id).drag_to_scroll(false).max_height(body_h).auto_shrink([false, false]);
+                    if let Some(off) = jump {
+                        sa = sa.vertical_scroll_offset(off);
+                    }
+                    let out = sa.show_rows(ui, CELL, rows.len(), |ui, range| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        for row in &rows[range] {
+                            match row {
+                                Row::Head(_, name) => {
+                                    let (r, _) = ui.allocate_exact_size(Vec2::new(CELL * COLS as f32, CELL), Sense::hover());
+                                    ui.painter().text(r.left_bottom() + Vec2::new(2.0, -10.0), Align2::LEFT_BOTTOM, name.to_uppercase(), semibold_font(12.0), th().muted);
+                                }
+                                Row::Grid(_, list) => {
+                                    ui.horizontal(|ui| {
+                                        for d in list.iter() {
+                                            let (rr, resp) = ui.allocate_exact_size(Vec2::splat(CELL), Sense::click());
+                                            if resp.hovered() {
+                                                ui.painter().rect_filled(rr.shrink(1.0), 6.0, th().active.to_opaque());
+                                                hovered = Some(d);
+                                            }
+                                            if !emoji::paint(ui, Rect::from_center_size(rr.center(), Vec2::splat(32.0)), &d.ch) {
+                                                ui.painter().text(rr.center(), Align2::CENTER_CENTER, &d.ch, FontId::proportional(24.0), th().text);
+                                            }
+                                            if resp.clicked() {
+                                                picked = Some(d.ch.clone());
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    // sticky header: the section at the top of the view
+                    if query.is_empty() {
+                        let top_row = (out.state.offset.y / CELL).floor() as usize;
+                        let cat = rows.get(top_row).map(|r| match r {
+                            Row::Head(c, _) | Row::Grid(c, _) => *c,
+                        });
+                        if let Some(c) = cat {
+                            ctx.data_mut(|d| d.insert_temp(scroll_id.with("cat"), c));
+                            let name = sections.iter().find(|s| s.0 == c).map(|s| s.1).unwrap_or("");
+                            let bar = Rect::from_min_size(out.inner_rect.min, Vec2::new(out.inner_rect.width(), 30.0));
+                            if out.state.offset.y > 4.0 {
+                                ui.painter().rect_filled(bar, 0.0, th().card.to_opaque());
+                                ui.painter().text(bar.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, name.to_uppercase(), semibold_font(12.0), th().muted);
+                            }
+                        }
+                    }
+                    if rows.is_empty() {
+                        ui.label(RichText::new("No emoji match that").color(th().muted));
+                    }
+                });
+                // footer: the hovered emoji, big, with its name
+                let (foot, _) = ui.allocate_exact_size(Vec2::new(w, 48.0), Sense::hover());
+                ui.painter().rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, th().panel.to_opaque());
+                let show = hovered.or_else(|| ctx.data(|d| d.get_temp::<usize>(egui::Id::new("emoji-last-hover"))).and_then(emoji::def_at));
+                if let Some(d) = hovered {
+                    if let Some(i) = emoji::index_of(d) {
+                        ctx.data_mut(|dd| dd.insert_temp(egui::Id::new("emoji-last-hover"), i));
+                    }
+                }
+                if let Some(d) = show {
+                    emoji::paint(ui, Rect::from_center_size(foot.left_center() + Vec2::new(30.0, 0.0), Vec2::splat(28.0)), &d.ch);
+                    ui.painter().text(foot.left_center() + Vec2::new(54.0, 0.0), Align2::LEFT_CENTER, format!(":{}:", d.names[0]), semibold_font(15.0), th().strong);
                 }
             });
         });
+        if let Some(e) = &picked {
+            emoji::remember(&mut self.s.emoji_recent, e);
+        }
         let outside = ctx.input(|i| i.pointer.any_pressed()) && !ctx.pointer_hover_pos().map(|p| area.response.rect.contains(p)).unwrap_or(true);
         if picked.is_some() || close || self.gif_send.is_some() || self.gif_url.is_some() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.emoji_open = None;
@@ -2710,4 +2929,123 @@ pub fn release_clip() {
 
 fn link_blue() -> Color32 {
     if th().dark { Color32::from_rgb(0x93, 0xc5, 0xfd) } else { th().accent }
+}
+
+/// One autocomplete row.
+pub(super) struct Suggestion {
+    pub lead: SugLead,
+    pub label: String,
+    pub sub: String,
+    pub insert: String,
+}
+
+pub(super) enum SugLead {
+    Avatar(u16, u32, String, u8),
+    Emoji(String),
+    Icon(&'static str),
+}
+
+impl App {
+    /// Candidates for the word being typed: "@na" → members, ":fi" → emoji, "#ge" → channels.
+    pub(super) fn suggestions(&self, word: &str) -> (&'static str, Vec<Suggestion>) {
+        let mut out = Vec::new();
+        if let Some(q) = word.strip_prefix('@') {
+            let q = q.to_lowercase();
+            if let Some(c) = &self.client {
+                let ss = c.session.lock();
+                let mut users: Vec<&UserInfo> = ss.users.values().filter(|u| u.name.to_lowercase().contains(&q)).collect();
+                users.sort_by_key(|u| (!u.name.to_lowercase().starts_with(&q), u.name.to_lowercase()));
+                for u in users.into_iter().take(8) {
+                    out.push(Suggestion { lead: SugLead::Avatar(u.id, u.color, u.name.clone(), u.presence), label: u.name.clone(), sub: if u.status.is_empty() { String::new() } else { u.status.clone() }, insert: format!("@{}", u.name) });
+                }
+            }
+            for (k, d) in [("everyone", "Notify everyone who has access to this channel"), ("here", "Notify everyone online in this channel")] {
+                if k.starts_with(&q) {
+                    out.push(Suggestion { lead: SugLead::Icon(ic::USERS), label: format!("@{k}"), sub: d.into(), insert: format!("@{k}") });
+                }
+            }
+            return ("Members", out);
+        }
+        if word.len() >= 3 && word.starts_with(':') && !word[1..].contains(':') {
+            for (k, v) in emoji::suggest(word).into_iter().take(8) {
+                out.push(Suggestion { lead: SugLead::Emoji(v.to_string()), label: k, sub: String::new(), insert: v.to_string() });
+            }
+            return ("Emoji matching", out);
+        }
+        if let Some(q) = word.strip_prefix('#') {
+            let q = q.to_lowercase();
+            if let Some(c) = &self.client {
+                for ch in c.session.lock().channels.iter().filter(|c| !c.voice && c.name.to_lowercase().contains(&q)).take(8) {
+                    out.push(Suggestion { lead: SugLead::Icon(ic::HASH), label: ch.name.clone(), sub: String::new(), insert: format!("#{}", ch.name) });
+                }
+            }
+            return ("Text Channels", out);
+        }
+        ("", out)
+    }
+}
+
+/// The popup above the composer (Discord's): a title, then rows with avatar/emoji, name and a
+/// faint hint on the right. Returns the clicked row's insert text.
+pub(super) fn autocomplete_popup(ctx: &egui::Context, composer: Rect, title: &str, items: &[Suggestion], sel: usize) -> Option<String> {
+    let mut picked = None;
+    let row_h = 40.0;
+    let h = 36.0 + items.len() as f32 * row_h + 8.0;
+    let pos = composer.left_top() - Vec2::new(0.0, h + 6.0);
+    egui::Area::new(egui::Id::new("autocomplete-popup")).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Frame::new().fill(th().card.to_opaque().lerp_to_gamma(Color32::BLACK, if th().dark { 0.12 } else { 0.0 })).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
+            ui.set_width(composer.width() - 16.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label(semibold(title, 12.0).color(th().muted));
+            });
+            ui.add_space(8.0);
+            for (i, it) in items.iter().enumerate() {
+                let w = ui.available_width();
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                let on = i == sel || resp.hovered();
+                if on {
+                    ui.painter().rect_filled(r, 4.0, th().active.to_opaque());
+                }
+                let p = ui.painter();
+                let lc = r.left_center() + Vec2::new(22.0, 0.0);
+                match &it.lead {
+                    SugLead::Avatar(id, color, name, pres) => draw_avatar(p, lc, 24.0, *id, *color, name, false, Some(presence_color(*pres)), if on { th().active.to_opaque() } else { th().card.to_opaque() }),
+                    SugLead::Emoji(e) => {
+                        emoji::paint(ui, Rect::from_center_size(lc, Vec2::splat(22.0)), e);
+                    }
+                    SugLead::Icon(g) => {
+                        p.text(lc, Align2::CENTER_CENTER, *g, icon_font(18.0), th().muted);
+                    }
+                }
+                let p = ui.painter();
+                p.text(r.left_center() + Vec2::new(44.0, 0.0), Align2::LEFT_CENTER, &it.label, FontId::new(15.0, FontFamily::Name("semibold".into())), if on { th().strong } else { th().text });
+                if !it.sub.is_empty() {
+                    let sub: String = it.sub.chars().take(60).collect();
+                    p.text(r.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, sub, FontId::proportional(13.0), th().faint);
+                }
+                if resp.clicked() {
+                    picked = Some(it.insert.clone());
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// A reaction chip: emoji + count, accent-tinted when I've reacted (Discord's look).
+pub(super) fn reaction_pill(ui: &mut egui::Ui, e: &str, n: usize, mine: bool) -> egui::Response {
+    let count = n.to_string();
+    let gal = ui.painter().layout_no_wrap(count.clone(), FontId::new(14.0, FontFamily::Name("semibold".into())), Color32::WHITE);
+    let w = 8.0 + 18.0 + 6.0 + gal.size().x + 9.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+    let (fill, stroke) = if mine { (th().accent.gamma_multiply(0.18), th().accent) } else if resp.hovered() { (th().active.to_opaque(), th().border.to_opaque().lerp_to_gamma(th().faint, 0.5)) } else { (th().panel.to_opaque(), Color32::TRANSPARENT) };
+    ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
+    let ec = r.left_center() + Vec2::new(8.0 + 9.0, 0.0);
+    if !emoji::paint(ui, Rect::from_center_size(ec, Vec2::splat(18.0)), e) {
+        ui.painter().text(ec, Align2::CENTER_CENTER, e, FontId::proportional(15.0), th().text);
+    }
+    ui.painter().text(r.left_center() + Vec2::new(8.0 + 18.0 + 6.0, 0.0), Align2::LEFT_CENTER, count, FontId::new(14.0, FontFamily::Name("semibold".into())), if mine { th().strong } else { th().muted });
+    resp
 }

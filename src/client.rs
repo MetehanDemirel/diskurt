@@ -757,7 +757,7 @@ impl Client {
         e.shared.muted.store(m, Ordering::Relaxed);
         e.shared.deafened.store(d, Ordering::Relaxed);
         if had_loop {
-            e.start_loopback(s.stream_audio_kbps);
+            e.start_loopback(s.stream_audio_kbps, s.full_loopback, s.duck_stream_audio);
         }
         self.audio = Some(e);
     }
@@ -827,7 +827,7 @@ impl Client {
         self.watch(me, true);
         if s.share_audio {
             if let Some(a) = &mut self.audio {
-                a.start_loopback(s.stream_audio_kbps);
+                a.start_loopback(s.stream_audio_kbps, s.full_loopback, s.duck_stream_audio);
             }
         }
         Ok(())

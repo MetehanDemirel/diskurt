@@ -63,6 +63,24 @@ pub struct Settings {
     pub reduce_motion: bool,
     pub custom_titlebar: bool,
     pub pip_pos: Option<(f32, f32)>,
+    /// background: "solid" | "gradient" | "image"
+    pub bg_mode: String,
+    /// gradient stops (2-3 colours) and angle in degrees
+    pub bg_colors: Vec<u32>,
+    pub bg_angle: f32,
+    /// background picture (copied into the data folder)
+    pub bg_image: String,
+    /// darkens the gradient / picture so text stays readable (0..1)
+    pub bg_dim: f32,
+    /// how opaque panels are over a gradient / picture (0..1)
+    pub panel_alpha: f32,
+    /// themes the user made in the colour editor
+    pub custom_themes: Vec<ThemeTokens>,
+    /// emoji used recently, newest first (quick reactions + picker)
+    pub emoji_recent: Vec<String>,
+    /// one-time migrations already applied (missing in old files = 0, so they run)
+    #[serde(default)]
+    pub settings_rev: u32,
 
     // ---- startup / tray ----
     pub close_to_tray: bool,
@@ -87,6 +105,11 @@ pub struct Settings {
     pub vbv_ms: u32,
     pub draw_mouse: bool,
     pub share_audio: bool,
+    /// fall back to whole-system sound capture (includes the voice chat → echo) when per-app
+    /// capture isn't available
+    pub full_loopback: bool,
+    /// turn shared PC sound down while I talk, so my voice never reaches viewers twice
+    pub duck_stream_audio: bool,
     pub stream_audio_kbps: u32,
 
     // ---- developer ----
@@ -123,6 +146,30 @@ pub struct Settings {
     pub disconnect_key: u32,
     pub pip_key: u32,
 }
+
+/// A full set of theme colours (0xRRGGBB), saved from the colour editor.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ThemeTokens {
+    pub id: String,
+    pub name: String,
+    pub bg: u32,
+    pub panel: u32,
+    pub card: u32,
+    pub hover: u32,
+    pub active: u32,
+    pub border: u32,
+    pub text: u32,
+    pub strong: u32,
+    pub muted: u32,
+    pub faint: u32,
+    pub accent: u32,
+    pub dock: u32,
+    pub dark: bool,
+}
+
+/// Bumped when a migration in `Settings::load` should run once on existing installs.
+pub const SETTINGS_REV: u32 = 1;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -163,7 +210,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             compact: false,
             clock24: true,
-            relative_time: true,
+            relative_time: false,
             sfx_volume: 0.5,
             sfx_voice: true,
             sfx_message: false,
@@ -174,13 +221,22 @@ impl Default for Settings {
             flash_taskbar: true,
             show_members: true,
             show_dev: false,
-            theme: "midnight".into(),
+            theme: "discord".into(),
             accent: 0,
             text_scale: 1.0,
             high_contrast: false,
             reduce_motion: false,
             custom_titlebar: true,
             pip_pos: None,
+            bg_mode: "solid".into(),
+            bg_colors: vec![0x5865f2, 0xeb459e],
+            bg_angle: 135.0,
+            bg_image: String::new(),
+            bg_dim: 0.35,
+            panel_alpha: 0.82,
+            custom_themes: Vec::new(),
+            emoji_recent: Vec::new(),
+            settings_rev: SETTINGS_REV,
 
             close_to_tray: true,
             autostart: false,
@@ -200,6 +256,8 @@ impl Default for Settings {
             vbv_ms: 150,
             draw_mouse: true,
             share_audio: false,
+            full_loopback: false,
+            duck_stream_audio: true,
             stream_audio_kbps: 128,
 
             ffmpeg_path: String::new(),
@@ -276,6 +334,12 @@ impl Settings {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if s.settings_rev < 1 {
+            // 2.3: Classic Dark became everyone's theme, Discord-style timestamps
+            s.theme = "discord".into();
+            s.relative_time = false;
+        }
+        s.settings_rev = SETTINGS_REV;
         if s.uid.is_empty() {
             s.uid = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
         }

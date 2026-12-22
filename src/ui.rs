@@ -43,14 +43,90 @@ const fn c(hex: u32) -> Color32 {
 
 #[rustfmt::skip]
 pub const THEMES: &[(&str, &str, Theme)] = &[
+    ("discord", "Classic Dark", Theme { bg: c(0x313338), panel: c(0x2b2d31), card: c(0x383a40), hover: c(0x35373c), active: c(0x404249), border: c(0x1f2023), text: c(0xdbdee1), strong: c(0xf2f3f5), muted: c(0xb5bac1), faint: c(0x949ba4), accent: c(0x5865f2), dock: c(0x1e1f22), dark: true }),
     ("midnight", "Midnight", Theme { bg: c(0x0c0c0e), panel: c(0x121214), card: c(0x18181b), hover: c(0x1f1f23), active: c(0x27272a), border: c(0x242428), text: c(0xe4e4e7), strong: c(0xffffff), muted: c(0xa1a1aa), faint: c(0x71717a), accent: c(0x6366f1), dock: c(0x0f0f11), dark: true }),
-    ("discord", "Classic Dark", Theme { bg: c(0x313338), panel: c(0x2b2d31), card: c(0x383a40), hover: c(0x35373c), active: c(0x404249), border: c(0x1f2023), text: c(0xdbdee1), strong: c(0xf2f3f5), muted: c(0xb5bac1), faint: c(0x949ba4), accent: c(0x5865f2), dock: c(0x232428), dark: true }),
     ("amoled", "AMOLED Black", Theme { bg: c(0x000000), panel: c(0x000000), card: c(0x0e0e10), hover: c(0x141416), active: c(0x1c1c1f), border: c(0x1a1a1d), text: c(0xe6e6e6), strong: c(0xffffff), muted: c(0xa0a0a6), faint: c(0x6c6c72), accent: c(0x7c83ff), dock: c(0x050506), dark: true }),
-    ("nord", "Nord", Theme { bg: c(0x2e3440), panel: c(0x3b4252), card: c(0x434c5e), hover: c(0x434c5e), active: c(0x4c566a), border: c(0x2a303b), text: c(0xe5e9f0), strong: c(0xeceff4), muted: c(0xd8dee9), faint: c(0x9aa5b8), accent: c(0x88c0d0), dock: c(0x323947), dark: true }),
-    ("rose", "Rosé", Theme { bg: c(0x191724), panel: c(0x1f1d2e), card: c(0x26233a), hover: c(0x2a2738), active: c(0x393552), border: c(0x2a273f), text: c(0xe0def4), strong: c(0xffffff), muted: c(0x908caa), faint: c(0x6e6a86), accent: c(0xc4a7e7), dock: c(0x1b1928), dark: true }),
-    ("forest", "Forest", Theme { bg: c(0x10150f), panel: c(0x151b14), card: c(0x1c241b), hover: c(0x212b20), active: c(0x2a3628), border: c(0x243022), text: c(0xe3eadf), strong: c(0xffffff), muted: c(0xa3b29d), faint: c(0x6f7d6a), accent: c(0x4ade80), dock: c(0x121811), dark: true }),
-    ("light", "Light", Theme { bg: c(0xffffff), panel: c(0xf2f3f5), card: c(0xffffff), hover: c(0xe8e9ec), active: c(0xdfe1e5), border: c(0xe1e2e6), text: c(0x2e3338), strong: c(0x060607), muted: c(0x4e5058), faint: c(0x80848e), accent: c(0x5865f2), dock: c(0xebedef), dark: false }),
+    ("ash", "Ash", Theme { bg: c(0x323339), panel: c(0x2c2d32), card: c(0x3a3b41), hover: c(0x393a40), active: c(0x44454c), border: c(0x26272b), text: c(0xdfe0e2), strong: c(0xfbfbfb), muted: c(0xb8b9bf), faint: c(0x96989d), accent: c(0x5865f2), dock: c(0x202125), dark: true }),
+    ("nord", "Nord", Theme { bg: c(0x2e3440), panel: c(0x3b4252), card: c(0x434c5e), hover: c(0x434c5e), active: c(0x4c566a), border: c(0x2a303b), text: c(0xe5e9f0), strong: c(0xeceff4), muted: c(0xd8dee9), faint: c(0x9aa5b8), accent: c(0x88c0d0), dock: c(0x272c36), dark: true }),
+    ("rose", "Rosé", Theme { bg: c(0x191724), panel: c(0x1f1d2e), card: c(0x26233a), hover: c(0x2a2738), active: c(0x393552), border: c(0x2a273f), text: c(0xe0def4), strong: c(0xffffff), muted: c(0x908caa), faint: c(0x6e6a86), accent: c(0xc4a7e7), dock: c(0x15131f), dark: true }),
+    ("forest", "Forest", Theme { bg: c(0x10150f), panel: c(0x151b14), card: c(0x1c241b), hover: c(0x212b20), active: c(0x2a3628), border: c(0x243022), text: c(0xe3eadf), strong: c(0xffffff), muted: c(0xa3b29d), faint: c(0x6f7d6a), accent: c(0x4ade80), dock: c(0x0d110c), dark: true }),
+    ("mocha", "Mocha", Theme { bg: c(0x1e1e2e), panel: c(0x181825), card: c(0x313244), hover: c(0x2a2b3c), active: c(0x45475a), border: c(0x11111b), text: c(0xcdd6f4), strong: c(0xffffff), muted: c(0xbac2de), faint: c(0x7f849c), accent: c(0xcba6f7), dock: c(0x11111b), dark: true }),
+    ("light", "Light", Theme { bg: c(0xffffff), panel: c(0xf2f3f5), card: c(0xffffff), hover: c(0xe8e9ec), active: c(0xdfe1e5), border: c(0xe1e2e6), text: c(0x2e3338), strong: c(0x060607), muted: c(0x4e5058), faint: c(0x80848e), accent: c(0x5865f2), dock: c(0xe3e5e8), dark: false }),
 ];
+
+/// Gradient presets (Nitro-style): (id, name, stops, angle, base theme, accent).
+#[rustfmt::skip]
+pub const GRADIENTS: &[(&str, &str, &[u32], f32, &str, u32)] = &[
+    ("aurora", "Aurora", &[0x0b3d4a, 0x16243f, 0x3b1d5a], 150.0, "midnight", 0x2dd4bf),
+    ("sunset", "Sunset", &[0x4a1d3f, 0x5c2a2a, 0x2b1b3d], 135.0, "midnight", 0xfb923c),
+    ("ocean", "Ocean", &[0x0b2545, 0x13315c, 0x0e1a2b], 160.0, "midnight", 0x38bdf8),
+    ("mint", "Mint Apple", &[0x163a2e, 0x1d3b3a, 0x10201f], 140.0, "midnight", 0x4ade80),
+    ("purple", "Midnight Purple", &[0x2a1b4d, 0x1a1033, 0x0f0a1f], 160.0, "midnight", 0xa78bfa),
+    ("cotton", "Cotton Candy", &[0x4b2a52, 0x2e3a6b, 0x3a2340], 120.0, "midnight", 0xf472b6),
+    ("ember", "Ember", &[0x3d1410, 0x2a1210, 0x140a09], 170.0, "midnight", 0xf97316),
+];
+
+type TokenGet = fn(&crate::settings::ThemeTokens) -> u32;
+type TokenSet = fn(&mut crate::settings::ThemeTokens, u32);
+
+/// The 12 editable theme colours, in editor order.
+pub fn token_fields() -> [(&'static str, TokenGet, TokenSet); 12] {
+    use crate::settings::ThemeTokens as T;
+    [
+        ("Background", |t: &T| t.bg, |t: &mut T, v| t.bg = v),
+        ("Sidebar", |t: &T| t.panel, |t: &mut T, v| t.panel = v),
+        ("Server rail & dock", |t: &T| t.dock, |t: &mut T, v| t.dock = v),
+        ("Cards & popups", |t: &T| t.card, |t: &mut T, v| t.card = v),
+        ("Hover", |t: &T| t.hover, |t: &mut T, v| t.hover = v),
+        ("Selected", |t: &T| t.active, |t: &mut T, v| t.active = v),
+        ("Borders", |t: &T| t.border, |t: &mut T, v| t.border = v),
+        ("Text", |t: &T| t.text, |t: &mut T, v| t.text = v),
+        ("Headings", |t: &T| t.strong, |t: &mut T, v| t.strong = v),
+        ("Secondary text", |t: &T| t.muted, |t: &mut T, v| t.muted = v),
+        ("Faint text", |t: &T| t.faint, |t: &mut T, v| t.faint = v),
+        ("Accent", |t: &T| t.accent, |t: &mut T, v| t.accent = v),
+    ]
+}
+
+pub fn hex(c: Color32) -> u32 {
+    (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32
+}
+
+pub fn tokens_of(id: &str, name: &str, t: &Theme) -> crate::settings::ThemeTokens {
+    crate::settings::ThemeTokens {
+        id: id.into(),
+        name: name.into(),
+        bg: hex(t.bg),
+        panel: hex(t.panel),
+        card: hex(t.card),
+        hover: hex(t.hover),
+        active: hex(t.active),
+        border: hex(t.border),
+        text: hex(t.text),
+        strong: hex(t.strong),
+        muted: hex(t.muted),
+        faint: hex(t.faint),
+        accent: hex(t.accent),
+        dock: hex(t.dock),
+        dark: t.dark,
+    }
+}
+
+pub fn theme_of(k: &crate::settings::ThemeTokens) -> Theme {
+    Theme { bg: rgb(k.bg), panel: rgb(k.panel), card: rgb(k.card), hover: rgb(k.hover), active: rgb(k.active), border: rgb(k.border), text: rgb(k.text), strong: rgb(k.strong), muted: rgb(k.muted), faint: rgb(k.faint), accent: rgb(k.accent), dock: rgb(k.dock), dark: k.dark }
+}
+
+/// Share string for a theme: `diskurt-theme:` + base64 JSON.
+pub fn export_theme(k: &crate::settings::ThemeTokens) -> String {
+    use base64::Engine;
+    format!("diskurt-theme:{}", base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(k).unwrap_or_default()))
+}
+
+pub fn import_theme(s: &str) -> Option<crate::settings::ThemeTokens> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD.decode(s.trim().strip_prefix("diskurt-theme:")?).ok()?;
+    serde_json::from_slice(&b).ok()
+}
 
 thread_local! {
     static THEME: std::cell::Cell<Theme> = const { std::cell::Cell::new(THEMES[0].2) };
@@ -61,8 +137,16 @@ pub fn th() -> Theme {
     THEME.with(|t| t.get())
 }
 
+/// Palette of the selected theme (built-in or one from the colour editor), before accent/contrast/transparency.
+pub fn base_theme(s: &Settings) -> Theme {
+    if let Some(k) = s.custom_themes.iter().find(|k| k.id == s.theme) {
+        return theme_of(k);
+    }
+    THEMES.iter().find(|x| x.0 == s.theme).map(|x| x.2).unwrap_or(THEMES[0].2)
+}
+
 fn resolve_theme(s: &Settings) -> Theme {
-    let mut t = THEMES.iter().find(|x| x.0 == s.theme).map(|x| x.2).unwrap_or(THEMES[0].2);
+    let mut t = base_theme(s);
     if s.accent != 0 {
         t.accent = rgb(s.accent);
     }
@@ -79,8 +163,24 @@ fn resolve_theme(s: &Settings) -> Theme {
             t.border = Color32::from_gray(0x90);
         }
     }
+    if s.bg_mode != "solid" {
+        // panels turn see-through over the gradient / picture
+        let a = s.panel_alpha.clamp(0.0, 1.0);
+        t.bg = t.bg.gamma_multiply(a * 0.7);
+        t.panel = t.panel.gamma_multiply(a);
+        t.dock = t.dock.gamma_multiply((a + 0.1).min(1.0));
+        t.card = t.card.gamma_multiply((a + 0.12).min(1.0));
+        t.border = t.border.gamma_multiply(a);
+    }
     t
 }
+
+/// What the style depends on; restyle when it changes.
+fn style_key(s: &Settings) -> String {
+    let custom = s.custom_themes.iter().find(|k| k.id == s.theme).map(export_theme).unwrap_or_default();
+    format!("{}|{}|{}|{}|{}|{}|{}|{custom}", s.theme, s.accent, s.text_scale, s.high_contrast, s.reduce_motion, s.bg_mode != "solid", s.panel_alpha)
+}
+
 pub const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub const RED: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
 pub const YELLOW: Color32 = Color32::from_rgb(0xea, 0xb3, 0x08);
@@ -165,6 +265,36 @@ pub fn semibold(s: impl Into<String>, size: f32) -> RichText {
     RichText::new(s).family(FontFamily::Name("semibold".into())).size(size)
 }
 
+pub fn bold(s: impl Into<String>, size: f32) -> RichText {
+    RichText::new(s).family(FontFamily::Name("bold".into())).size(size)
+}
+
+pub fn semibold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
+}
+
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+pub fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// Type scale (Discord's): sizes in points, multiplied by the text-size setting via the style.
+#[allow(dead_code)]
+pub mod ts {
+    pub const BODY: f32 = 16.0;
+    pub const NAME: f32 = 16.0;
+    pub const CHANNEL: f32 = 16.0;
+    pub const HEADER: f32 = 16.0;
+    pub const MEMBER: f32 = 15.0;
+    pub const SMALL: f32 = 12.0;
+    pub const CATEGORY: f32 = 12.0;
+    pub const SUB: f32 = 12.0;
+    pub const MENU: f32 = 14.0;
+}
+
 pub fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
@@ -187,6 +317,90 @@ pub fn icon_btn(ui: &mut egui::Ui, glyph: &str, color: Color32, tip: &str) -> eg
     resp.on_hover_text(tip)
 }
 
+/// Discord-style pill segment (one option of a row of choices).
+pub fn segment(ui: &mut egui::Ui, label: &str, on: bool) -> egui::Response {
+    let b = egui::Button::new(RichText::new(label).size(14.0).color(if on { Color32::WHITE } else { th().text })).fill(if on { th().accent } else { th().active }).stroke(Stroke::NONE).corner_radius(6.0).min_size(Vec2::new(0.0, 32.0));
+    ui.add(b)
+}
+
+/// Discord's switch: a 40×24 pill with a sliding knob.
+pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (r, mut resp) = ui.allocate_exact_size(Vec2::new(40.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let off = if th().dark { Color32::from_rgb(0x72, 0x76, 0x7d) } else { Color32::from_rgb(0x80, 0x84, 0x8e) };
+    let bg = off.lerp_to_gamma(GREEN, t);
+    let p = ui.painter();
+    p.rect_filled(r, 12.0, bg);
+    let x = egui::lerp(r.left() + 12.0..=r.right() - 12.0, t);
+    p.circle_filled(egui::pos2(x, r.center().y), 9.0, Color32::WHITE);
+    let glyph = if *on { ic::CHECK } else { ic::X };
+    p.text(egui::pos2(x, r.center().y), egui::Align2::CENTER_CENTER, glyph, icon_font(11.0), bg);
+    resp
+}
+
+/// A settings row: label (+ faint description) on the left, switch on the right.
+pub fn toggle_row(ui: &mut egui::Ui, on: &mut bool, label: &str, desc: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.set_min_height(36.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(label).size(15.0).color(th().strong));
+            if !desc.is_empty() {
+                ui.label(RichText::new(desc).size(12.5).color(th().faint));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| toggle(ui, on)).inner
+    })
+    .inner
+}
+
+/// One row of a context menu: full width, highlighted in the accent colour on hover (like Discord),
+/// icon on the right. Returns true when clicked.
+pub fn menu_item(ui: &mut egui::Ui, glyph: &str, label: &str, color: Color32) -> bool {
+    let w = ui.available_width().max(188.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    let hov = resp.hovered();
+    let danger = color == RED;
+    if hov {
+        ui.painter().rect_filled(r, 4.0, if danger { RED } else { th().accent });
+    }
+    let fg = if hov { Color32::WHITE } else { color };
+    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::new(14.0, FontFamily::Name("semibold".into())), fg);
+    if !glyph.is_empty() {
+        ui.painter().text(r.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, glyph, icon_font(16.0), fg);
+    }
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// The box around a context menu (Discord: dark card, 8 px padding, soft shadow).
+pub fn menu_frame<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(th().card.to_opaque().lerp_to_gamma(Color32::BLACK, if th().dark { 0.18 } else { 0.0 }))
+        .stroke(Stroke::new(1.0_f32, th().border.to_opaque()))
+        .corner_radius(8.0)
+        .inner_margin(8.0)
+        .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if th().dark { 120 } else { 40 }) })
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+            add(ui)
+        })
+        .inner
+}
+
+/// Thin divider between menu groups.
+pub fn menu_sep(ui: &mut egui::Ui) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
+    ui.painter().line_segment([egui::pos2(r.left() + 6.0, r.center().y), egui::pos2(r.right() - 6.0, r.center().y)], Stroke::new(1.0_f32, th().border.to_opaque()));
+}
+
 /// Yellow inline warning box.
 pub fn warn(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().fill(YELLOW.gamma_multiply(0.12)).stroke(Stroke::new(1.0_f32, YELLOW.gamma_multiply(0.4))).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
@@ -198,19 +412,20 @@ pub fn warn(ui: &mut egui::Ui, text: &str) {
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert("lucide".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/lucide.ttf"))));
+    // SF Pro Display: Regular for text, Medium stands in for semibold, Bold for **bold** and headings
+    fonts.font_data.insert("sf".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/SFProDisplay-Regular.otf"))));
+    fonts.font_data.insert("sf-medium".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/SFProDisplay-Medium.otf"))));
+    fonts.font_data.insert("sf-bold".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/SFProDisplay-Bold.otf"))));
     let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let load = |f: &str| std::fs::read(format!("{win}\\Fonts\\{f}")).ok();
-    let mut prop: Vec<String> = Vec::new();
-    let mut semi: Vec<String> = Vec::new();
+    let prop: Vec<String> = vec!["sf".into()];
+    let semi: Vec<String> = vec!["sf-medium".into()];
+    let mut tail: Vec<String> = Vec::new();
+    // Segoe UI after SF Pro covers scripts SF Pro lacks (Greek extended, Cyrillic gaps, etc.)
     if let Some(b) = load("segoeui.ttf") {
         fonts.font_data.insert("segoe".into(), Arc::new(egui::FontData::from_owned(b)));
-        prop.push("segoe".into());
+        tail.push("segoe".into());
     }
-    if let Some(b) = load("seguisb.ttf") {
-        fonts.font_data.insert("segoe-sb".into(), Arc::new(egui::FontData::from_owned(b)));
-        semi.push("segoe-sb".into());
-    }
-    let mut tail: Vec<String> = Vec::new();
     if let Some(b) = load("seguiemj.ttf") {
         fonts.font_data.insert("emoji".into(), Arc::new(egui::FontData::from_owned(b)));
         tail.push("emoji".into());
@@ -227,6 +442,9 @@ fn setup_fonts(ctx: &egui::Context) {
     let mut sb = semi;
     sb.extend(p.iter().cloned());
     fonts.families.insert(FontFamily::Name("semibold".into()), sb);
+    let mut bd = vec!["sf-bold".to_string()];
+    bd.extend(p.iter().cloned());
+    fonts.families.insert(FontFamily::Name("bold".into()), bd);
     let mut icons = vec!["lucide".to_string()];
     icons.extend(p);
     fonts.families.insert(FontFamily::Name("icons".into()), icons);
@@ -238,10 +456,11 @@ fn setup_style(ctx: &egui::Context, s: &Settings) {
     THEME.with(|c| c.set(t));
     let mut v = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = t.bg;
-    v.window_fill = t.card;
+    // popups and menus stay opaque even over a see-through theme
+    v.window_fill = t.card.to_opaque();
     v.window_stroke = Stroke::new(1.0_f32, t.border);
     v.window_corner_radius = 10.0.into();
-    v.extreme_bg_color = if t.dark { t.dock } else { Color32::WHITE };
+    v.extreme_bg_color = if t.dark { t.dock.to_opaque() } else { Color32::WHITE };
     v.faint_bg_color = t.panel;
     v.code_bg_color = t.card;
     v.selection.bg_fill = t.accent.gamma_multiply(0.55);
@@ -271,11 +490,11 @@ fn setup_style(ctx: &egui::Context, s: &Settings) {
         st.spacing.button_padding = Vec2::new(10.0, 4.0);
         st.spacing.interact_size.y = 22.0;
         st.spacing.slider_width = 220.0;
-        st.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0 * k));
-        st.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.5 * k));
-        st.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.5 * k));
-        st.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5 * k));
-        st.text_styles.insert(egui::TextStyle::Heading, FontId::new(19.0 * k, FontFamily::Name("semibold".into())));
+        st.text_styles.insert(egui::TextStyle::Body, FontId::proportional(15.0 * k));
+        st.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0 * k));
+        st.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0 * k));
+        st.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.5 * k));
+        st.text_styles.insert(egui::TextStyle::Heading, FontId::new(20.0 * k, FontFamily::Name("bold".into())));
         st.animation_time = if s.reduce_motion { 0.0 } else { 0.08 };
     });
 }
@@ -401,7 +620,7 @@ pub struct App {
     browser: Option<crate::discovery::Browser>,
     advertiser: Option<crate::discovery::Advertiser>,
     show_manual: bool,
-    style_key: (String, u32, u32, bool, bool),
+    style_key: String,
     applied_zoom: f32,
     go_live: Option<Vec<(u32, String)>>,
     voice_since: Option<(u32, Instant)>,
@@ -457,6 +676,12 @@ pub struct App {
     scroll_bottom: bool,
     seen_count: usize,
     msg_menu: Option<(u64, egui::Pos2)>,
+    /// background picture texture, by path
+    bg_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// DISKURT_UI_STATE: a UI state to open on start (for screenshots / testing)
+    ui_state: Option<String>,
+    /// message shown as hovered because of DISKURT_UI_STATE=hover:<id>
+    ui_state_hover: Option<u64>,
 }
 
 fn list_ips() -> Vec<(String, Ipv4Addr)> {
@@ -624,7 +849,7 @@ impl App {
             browser: crate::discovery::Browser::start(),
             advertiser: None,
             show_manual: false,
-            style_key: (s.theme.clone(), s.accent, s.text_scale.to_bits(), s.high_contrast, s.reduce_motion),
+            style_key: style_key(&s),
             applied_zoom: s.ui_scale,
             go_live: None,
             voice_since: None,
@@ -675,6 +900,9 @@ impl App {
             scroll_bottom: false,
             seen_count: 0,
             msg_menu: None,
+            bg_tex: None,
+            ui_state: std::env::var("DISKURT_UI_STATE").ok().filter(|v| !v.is_empty()),
+            ui_state_hover: None,
             s,
         };
         if app.s.auto_host {
@@ -1404,6 +1632,7 @@ impl App {
                                 ui.selectable_value(&mut s.stream_audio_kbps, k, format!("{k} kbps"));
                             }
                         });
+                        ui.checkbox(&mut s.duck_stream_audio, "Lower PC sound while I talk (stops viewers hearing your voice twice)");
                     }
                 });
                 ui.end_row();
@@ -1448,6 +1677,9 @@ impl App {
                         ui.label("Stream audio");
                         ui.add(egui::Slider::new(&mut s.stream_audio_kbps, 64..=320).suffix(" kbps"));
                         ui.end_row();
+                        ui.label("Old Windows");
+                        ui.checkbox(&mut s.full_loopback, "If diskurt can't be left out, share all PC sound anyway (viewers hear the voice chat twice)");
+                        ui.end_row();
                     });
                 });
             });
@@ -1456,38 +1688,79 @@ impl App {
 
     fn tab_appearance(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.s;
+        // mini window preview used by both solid and gradient tiles
+        let tile = |ui: &mut egui::Ui, name: &str, t: &Theme, grad: Option<(&[u32], f32)>, accent: Color32, sel: bool| -> egui::Response {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(116.0, 82.0), Sense::click());
+            let p = ui.painter();
+            match grad {
+                Some((stops, angle)) => {
+                    let cols: Vec<Color32> = stops.iter().map(|c| rgb(*c)).collect();
+                    p.add(gradient_mesh(r, &cols, angle));
+                }
+                None => {
+                    p.rect_filled(r, 8.0, t.bg);
+                }
+            }
+            let a = if grad.is_some() { 0.72 } else { 1.0 };
+            p.rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(14.0, r.height() - 24.0)), egui::CornerRadius { nw: 8, ..Default::default() }, t.dock.gamma_multiply(a));
+            p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(14.0, 0.0), Vec2::new(26.0, r.height() - 24.0)), 0.0, t.panel.gamma_multiply(a));
+            p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(48.0, 12.0), Vec2::new(56.0, 6.0)), 3.0, t.muted);
+            p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(48.0, 24.0), Vec2::new(40.0, 6.0)), 3.0, t.faint);
+            p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(48.0, 38.0), Vec2::new(28.0, 10.0)), 5.0, accent);
+            let label = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 24.0), r.max);
+            p.rect_filled(label, egui::CornerRadius { sw: 8, se: 8, ..Default::default() }, t.card);
+            p.text(label.center(), egui::Align2::CENTER_CENTER, name, semibold_font(12.0), t.text);
+            let stroke = if sel { Stroke::new(2.0_f32, th().accent) } else if resp.hovered() { Stroke::new(1.0_f32, th().muted) } else { Stroke::new(1.0_f32, th().border) };
+            p.rect_stroke(r, 8.0, stroke, egui::StrokeKind::Outside);
+            resp
+        };
         card(ui, |ui| {
             section(ui, "THEME");
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
                 for (id, name, t) in THEMES {
-                    let sel = s.theme == *id;
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(120.0, 84.0), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(r, 8.0, t.bg);
-                    // mini preview: sidebar, a message line, accent pill
-                    p.rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(34.0, r.height() - 24.0)), egui::CornerRadius { nw: 8, ..Default::default() }, t.panel);
-                    p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(44.0, 12.0), Vec2::new(60.0, 6.0)), 3.0, t.muted);
-                    p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(44.0, 24.0), Vec2::new(44.0, 6.0)), 3.0, t.faint);
-                    p.rect_filled(egui::Rect::from_min_size(r.min + Vec2::new(44.0, 38.0), Vec2::new(30.0, 10.0)), 5.0, if s.accent != 0 { rgb(s.accent) } else { t.accent });
-                    let label = egui::Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 24.0), r.max);
-                    p.rect_filled(label, egui::CornerRadius { sw: 8, se: 8, ..Default::default() }, t.card);
-                    p.text(label.center(), egui::Align2::CENTER_CENTER, *name, FontId::new(12.0, FontFamily::Name("semibold".into())), t.text);
-                    p.rect_stroke(r, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { th().accent } else { th().border }), egui::StrokeKind::Outside);
-                    if resp.clicked() {
+                    let sel = s.theme == *id && s.bg_mode == "solid";
+                    if tile(ui, name, t, None, if s.accent != 0 { rgb(s.accent) } else { t.accent }, sel).clicked() {
                         s.theme = id.to_string();
+                        s.bg_mode = "solid".into();
+                    }
+                }
+                for k in s.custom_themes.clone() {
+                    let t = theme_of(&k);
+                    let sel = s.theme == k.id && s.bg_mode == "solid";
+                    if tile(ui, &k.name, &t, None, t.accent, sel).on_hover_text("Your theme").clicked() {
+                        s.theme = k.id.clone();
+                        s.bg_mode = "solid".into();
                     }
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
+            section(ui, "GRADIENT THEMES");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 10.0);
+                for (_, name, stops, angle, base, accent) in GRADIENTS {
+                    let t = THEMES.iter().find(|x| x.0 == *base).map(|x| x.2).unwrap_or(THEMES[0].2);
+                    let sel = s.bg_mode == "gradient" && s.bg_colors.as_slice() == *stops;
+                    if tile(ui, name, &t, Some((stops, *angle)), rgb(*accent), sel).clicked() {
+                        s.theme = base.to_string();
+                        s.accent = *accent;
+                        s.bg_mode = "gradient".into();
+                        s.bg_colors = stops.to_vec();
+                        s.bg_angle = *angle;
+                        s.bg_dim = 0.0;
+                    }
+                }
+            });
+            ui.add_space(12.0);
             section(ui, "ACCENT COLOR");
+            let theme_accent = base_theme(s).accent;
             ui.horizontal_wrapped(|ui| {
                 let mut sw = |ui: &mut egui::Ui, c: u32| {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                    let col = if c == 0 { THEMES.iter().find(|x| x.0 == s.theme).map(|x| x.2.accent).unwrap_or(th().accent) } else { rgb(c) };
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                    let col = if c == 0 { theme_accent } else { rgb(c) };
                     ui.painter().circle_filled(r.center(), 11.0, col);
                     if s.accent == c {
-                        ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(2.0_f32, th().strong));
+                        ui.painter().circle_stroke(r.center(), 13.5, Stroke::new(2.0_f32, th().strong));
                     }
                     if resp.on_hover_text(if c == 0 { "Theme default" } else { "" }).clicked() {
                         s.accent = c;
@@ -1497,13 +1770,171 @@ impl App {
                 for c in PALETTE {
                     sw(ui, c);
                 }
+                let mut rgb3 = { let c = if s.accent == 0 { theme_accent } else { rgb(s.accent) }; [c.r(), c.g(), c.b()] };
+                if egui::color_picker::color_edit_button_srgb(ui, &mut rgb3).on_hover_text("Any colour").changed() {
+                    s.accent = (rgb3[0] as u32) << 16 | (rgb3[1] as u32) << 8 | rgb3[2] as u32;
+                }
             });
+        });
+        card(ui, |ui| {
+            section(ui, "BACKGROUND");
+            ui.horizontal(|ui| {
+                for (m, label) in [("solid", "Theme colour"), ("gradient", "Gradient"), ("image", "Picture")] {
+                    if segment(ui, label, s.bg_mode == m).clicked() {
+                        s.bg_mode = m.into();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            match s.bg_mode.as_str() {
+                "gradient" => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Colours").color(th().muted));
+                        let mut remove = None;
+                        let n = s.bg_colors.len();
+                        for (i, c) in s.bg_colors.iter_mut().enumerate() {
+                            let mut v = [(*c >> 16) as u8, (*c >> 8) as u8, *c as u8];
+                            let r = egui::color_picker::color_edit_button_srgb(ui, &mut v);
+                            if r.changed() {
+                                *c = (v[0] as u32) << 16 | (v[1] as u32) << 8 | v[2] as u32;
+                            }
+                            if n > 2 {
+                                r.context_menu(|ui| {
+                                    if menu_item(ui, ic::TRASH, "Remove colour", RED) {
+                                        remove = Some(i);
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                        }
+                        if let Some(i) = remove {
+                            s.bg_colors.remove(i);
+                        }
+                        if s.bg_colors.len() < 3 && ui.button(icon(ic::PLUS, 13.0)).on_hover_text("Add a colour").clicked() {
+                            let last = *s.bg_colors.last().unwrap_or(&0x202225);
+                            s.bg_colors.push(last);
+                        }
+                        while s.bg_colors.len() < 2 {
+                            s.bg_colors.push(0x202225);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Angle").color(th().muted));
+                        ui.add(egui::Slider::new(&mut s.bg_angle, 0.0..=360.0).suffix("°"));
+                    });
+                }
+                "image" => {
+                    ui.horizontal(|ui| {
+                        if ui.button("Choose picture…").clicked() {
+                            if let Some(src) = rfd::FileDialog::new().add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]).pick_file() {
+                                // keep our own copy so the background survives the original being moved
+                                let ext = src.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
+                                let dst = crate::settings::sub_dir("backgrounds").join(format!("background.{ext}"));
+                                if std::fs::copy(&src, &dst).is_ok() {
+                                    s.bg_image = dst.to_string_lossy().to_string();
+                                    self.bg_tex = None;
+                                }
+                            }
+                        }
+                        let name = std::path::Path::new(&s.bg_image).file_name().map(|n| n.to_string_lossy().to_string());
+                        ui.label(RichText::new(name.unwrap_or_else(|| "No picture yet".into())).color(th().faint));
+                    });
+                }
+                _ => {
+                    ui.label(RichText::new("Pick Gradient or Picture to put something behind the app. Panels turn see-through so it shows.").small().color(th().faint));
+                }
+            }
+            if s.bg_mode != "solid" {
+                ui.add_space(4.0);
+                egui::Grid::new("bg-sliders").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Darken").color(th().muted));
+                    ui.add(egui::Slider::new(&mut s.bg_dim, 0.0..=0.9).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    ui.end_row();
+                    ui.label(RichText::new("Panel opacity").color(th().muted));
+                    ui.add(egui::Slider::new(&mut s.panel_alpha, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                    ui.end_row();
+                });
+            }
+        });
+        card(ui, |ui| {
+            section(ui, "CUSTOM COLOURS");
+            let editing = s.custom_themes.iter().position(|k| k.id == s.theme);
+            match editing {
+                None => {
+                    ui.label(RichText::new("Start from the theme you have now and change any colour. Your themes show up next to the presets.").small().color(th().faint));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(semibold("Customize this theme", 14.0).color(Color32::WHITE)).fill(th().accent)).clicked() {
+                            let base = base_theme(s);
+                            let n = s.custom_themes.len() + 1;
+                            let id = format!("custom-{:08x}", rand::random::<u32>());
+                            let mut k = tokens_of(&id, &format!("My theme {n}"), &base);
+                            if s.accent != 0 {
+                                k.accent = s.accent;
+                            }
+                            s.custom_themes.push(k);
+                            s.theme = id;
+                            s.accent = 0;
+                        }
+                        let pid = ui.make_persistent_id("theme-import");
+                        let mut code: String = ui.data(|d| d.get_temp(pid)).unwrap_or_default();
+                        let r = ui.add(egui::TextEdit::singleline(&mut code).hint_text("Paste a diskurt-theme: code").desired_width(260.0));
+                        if r.changed() {
+                            ui.data_mut(|d| d.insert_temp(pid, code.clone()));
+                        }
+                        if ui.add_enabled(!code.trim().is_empty(), egui::Button::new("Import")).clicked() {
+                            if let Some(mut k) = import_theme(&code) {
+                                k.id = format!("custom-{:08x}", rand::random::<u32>());
+                                if k.name.trim().is_empty() {
+                                    k.name = "Imported".into();
+                                }
+                                s.theme = k.id.clone();
+                                s.custom_themes.push(k);
+                                ui.data_mut(|d| d.remove::<String>(pid));
+                            }
+                        }
+                    });
+                }
+                Some(i) => {
+                    let mut delete = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Name").color(th().muted));
+                        ui.add(egui::TextEdit::singleline(&mut s.custom_themes[i].name).char_limit(24).desired_width(200.0));
+                        ui.checkbox(&mut s.custom_themes[i].dark, "Dark");
+                        if ui.button(RichText::new(format!("{}  Copy share code", ic::COPY)).family(FontFamily::Name("icons".into()))).clicked() {
+                            ui.ctx().copy_text(export_theme(&s.custom_themes[i]));
+                        }
+                        if ui.button(RichText::new("Delete").color(RED)).clicked() {
+                            delete = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    egui::Grid::new("tokens").num_columns(4).spacing([14.0, 8.0]).show(ui, |ui| {
+                        for (n, (label, get, set)) in token_fields().into_iter().enumerate() {
+                            let k = &mut s.custom_themes[i];
+                            let c = get(k);
+                            let mut v = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
+                            if egui::color_picker::color_edit_button_srgb(ui, &mut v).changed() {
+                                set(k, (v[0] as u32) << 16 | (v[1] as u32) << 8 | v[2] as u32);
+                            }
+                            ui.label(RichText::new(label).color(th().text));
+                            if n % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    if delete {
+                        s.custom_themes.remove(i);
+                        s.theme = "discord".into();
+                    }
+                }
+            }
         });
         card(ui, |ui| {
             section(ui, "ZOOM  ·  also Ctrl + / Ctrl − / Ctrl 0");
             ui.horizontal(|ui| {
                 for z in [0.8f32, 0.9, 1.0, 1.1, 1.25, 1.5] {
-                    if ui.add(egui::Button::new(format!("{:.0}%", z * 100.0)).fill(if (s.ui_scale - z).abs() < 0.01 { th().accent } else { th().active })).clicked() {
+                    if segment(ui, &format!("{:.0}%", z * 100.0), (s.ui_scale - z).abs() < 0.01).clicked() {
                         s.ui_scale = z;
                     }
                 }
@@ -1511,22 +1942,21 @@ impl App {
             ui.add_space(8.0);
             section(ui, "ACCESSIBILITY");
             ui.add(egui::Slider::new(&mut s.text_scale, 0.85..=1.4).text("text size").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-            ui.checkbox(&mut s.high_contrast, "High contrast text and borders");
-            ui.checkbox(&mut s.reduce_motion, "Reduce motion (no animations)");
-            ui.label(RichText::new("Screen readers are supported through Windows UI Automation.").small().color(th().faint));
+            toggle_row(ui, &mut s.high_contrast, "High contrast", "Brighter text and borders");
+            toggle_row(ui, &mut s.reduce_motion, "Reduce motion", "No animations");
         });
         card(ui, |ui| {
             section(ui, "CHAT");
-            ui.checkbox(&mut s.compact, "Compact mode — small avatars, denser chat");
-            ui.checkbox(&mut s.relative_time, "Relative timestamps (\"5 minutes ago\")");
-            ui.checkbox(&mut s.clock24, "24-hour clock");
-            ui.checkbox(&mut s.show_members, "Show member list");
-            ui.checkbox(&mut s.show_stats, "Show stream stats (fps, bitrate)");
+            toggle_row(ui, &mut s.compact, "Compact mode", "Small avatars, denser chat");
+            toggle_row(ui, &mut s.relative_time, "Relative timestamps", "\"5 minutes ago\" instead of the time");
+            toggle_row(ui, &mut s.clock24, "24-hour clock", "");
+            toggle_row(ui, &mut s.show_members, "Show member list", "");
+            toggle_row(ui, &mut s.show_stats, "Stream stats", "fps and bitrate on streams you watch");
         });
         card(ui, |ui| {
             section(ui, "WINDOW & ADVANCED");
-            ui.checkbox(&mut s.custom_titlebar, "Seamless title bar (restart to apply)");
-            ui.checkbox(&mut s.show_dev, "Show developer settings (encoder tuning, ffmpeg, logs)");
+            toggle_row(ui, &mut s.custom_titlebar, "Seamless title bar", "Restart to apply");
+            toggle_row(ui, &mut s.show_dev, "Developer settings", "Encoder tuning, ffmpeg, logs");
         });
     }
     fn tab_notifications(&mut self, ui: &mut egui::Ui) {
@@ -2113,6 +2543,120 @@ impl App {
     }
 }
 
+impl App {
+    /// DISKURT_UI_STATE (testing/screenshots): comma-separated states opened once the session
+    /// has loaded, e.g. `menu:4`, `hover:4`, `picker`, `profile:2`, `settings:appearance`, `home`, `voice:5`.
+    fn apply_ui_state(&mut self) {
+        let Some(spec) = self.ui_state.clone() else { return };
+        let ready = self.client.as_ref().map(|c| !c.session.lock().messages.is_empty()).unwrap_or(false);
+        if !ready && !spec.contains("settings") && !spec.contains("home") {
+            return;
+        }
+        self.ui_state = None;
+        for part in spec.split(',') {
+            let (k, v) = part.split_once(':').unwrap_or((part, ""));
+            match k.trim() {
+                "menu" => self.msg_menu = v.parse().ok().map(|id| (id, egui::pos2(720.0, 260.0))),
+                "hover" => self.ui_state_hover = v.parse().ok(),
+                "picker" => self.emoji_open = Some(emoji::Target::Composer),
+                "react" => self.emoji_open = v.parse().ok().map(emoji::Target::React),
+                "profile" => self.profile_card = v.parse().ok().map(|id| (id, egui::pos2(900.0, 120.0))),
+                "home" => self.mode = home::Mode::Home,
+                "dm" => {
+                    self.mode = home::Mode::Home;
+                    self.dm_open = self.peer.contacts.lock().keys().next().cloned();
+                }
+                "voice" => self.view = View::Voice(v.parse().unwrap_or(0)),
+                "text" => self.view = View::Text(v.parse().unwrap_or(1)),
+                "settings" => {
+                    self.show_settings = true;
+                    self.tab = match v {
+                        "voice" => Tab::Voice,
+                        "screen" => Tab::Screen,
+                        "notifications" => Tab::Notifications,
+                        "keybinds" => Tab::Keybinds,
+                        "network" => Tab::Network,
+                        "chat" => Tab::Chat,
+                        "profile" => Tab::Profile,
+                        _ => Tab::Appearance,
+                    };
+                }
+                "type" => self.chat_input = v.to_string(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Gradient or picture behind the (see-through) panels. Panels paint on the same background
+    /// layer, so this has to run before any of them.
+    fn paint_background(&mut self, ctx: &egui::Context) {
+        if self.s.bg_mode == "solid" {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let p = ctx.layer_painter(egui::LayerId::background());
+        let base = base_theme(&self.s).bg;
+        p.rect_filled(screen, 0.0, base);
+        if self.s.bg_mode == "image" && !self.s.bg_image.is_empty() {
+            if self.bg_tex.as_ref().map(|b| b.0 != self.s.bg_image).unwrap_or(true) {
+                let tex = image::open(&self.s.bg_image).ok().map(|i| {
+                    // a screen-sized copy is plenty and keeps VRAM low
+                    let i = i.resize(2560, 1600, image::imageops::FilterType::Triangle).to_rgba8();
+                    ctx.load_texture("app-bg", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i), egui::TextureOptions::LINEAR)
+                });
+                self.bg_tex = Some((self.s.bg_image.clone(), tex));
+            }
+            if let Some((_, Some(t))) = &self.bg_tex {
+                // cover: fill the window, crop the overflow evenly
+                let (iw, ih) = (t.size()[0] as f32, t.size()[1] as f32);
+                let k = (screen.width() / iw).max(screen.height() / ih);
+                let (uw, uh) = (screen.width() / (iw * k), screen.height() / (ih * k));
+                let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::new(uw, uh));
+                p.image(t.id(), screen, uv, Color32::WHITE);
+            }
+        } else {
+            let stops: Vec<Color32> = self.s.bg_colors.iter().map(|c| rgb(*c)).collect();
+            if stops.len() >= 2 {
+                p.add(gradient_mesh(screen, &stops, self.s.bg_angle));
+            }
+        }
+        p.rect_filled(screen, 0.0, Color32::from_black_alpha((self.s.bg_dim.clamp(0.0, 0.9) * 255.0) as u8));
+    }
+}
+
+/// A linear gradient across `r` at `angle` degrees (0 = left→right, 90 = top→bottom), as a mesh
+/// of thin strips so 2–3 colour stops blend smoothly.
+pub fn gradient_mesh(r: egui::Rect, stops: &[Color32], angle: f32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let dir = Vec2::angled(angle.to_radians());
+    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    let proj: Vec<f32> = corners.iter().map(|c| (*c - r.center()).dot(dir)).collect();
+    let (lo, hi) = (proj.iter().cloned().fold(f32::MAX, f32::min), proj.iter().cloned().fold(f32::MIN, f32::max));
+    let color_at = |t: f32| {
+        let t = t.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+        let i = (t.floor() as usize).min(stops.len() - 2);
+        stops[i].lerp_to_gamma(stops[i + 1], t - i as f32)
+    };
+    // sample a grid fine enough that the per-vertex blend looks continuous
+    let (nx, ny) = (24usize, 16usize);
+    for y in 0..=ny {
+        for x in 0..=nx {
+            let pos = egui::pos2(r.left() + r.width() * x as f32 / nx as f32, r.top() + r.height() * y as f32 / ny as f32);
+            let t = ((pos - r.center()).dot(dir) - lo) / (hi - lo).max(1.0);
+            mesh.colored_vertex(pos, color_at(t));
+        }
+    }
+    let w = (nx + 1) as u32;
+    for y in 0..ny as u32 {
+        for x in 0..nx as u32 {
+            let i = y * w + x;
+            mesh.add_triangle(i, i + 1, i + w);
+            mesh.add_triangle(i + 1, i + w + 1, i + w);
+        }
+    }
+    mesh
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [th().bg.r() as f32 / 255.0, th().bg.g() as f32 / 255.0, th().bg.b() as f32 / 255.0, 1.0]
@@ -2139,11 +2683,13 @@ impl eframe::App for App {
             self.applied_zoom = self.s.ui_scale;
             ctx.set_zoom_factor(self.s.ui_scale);
         }
-        let key = (self.s.theme.clone(), self.s.accent, self.s.text_scale.to_bits(), self.s.high_contrast, self.s.reduce_motion);
+        let key = style_key(&self.s);
         if key != self.style_key {
             setup_style(ctx, &self.s);
             self.style_key = key;
         }
+        self.paint_background(ctx);
+        self.apply_ui_state();
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if self.s.custom_titlebar && !fullscreen {
             self.title_bar(ctx);

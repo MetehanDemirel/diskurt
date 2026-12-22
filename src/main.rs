@@ -57,9 +57,36 @@ fn main() -> eframe::Result<()> {
             std::thread::sleep(std::time::Duration::from_millis(1500));
             st.store(true, std::sync::atomic::Ordering::SeqCst);
         });
-        let mut n = 0usize;
-        let r = loopback::capture_excluding_self(stop, |d| n += d.len() / 2);
-        let _ = std::fs::write(args.get(2).cloned().unwrap_or_else(|| "selftest.txt".into()), format!("{r:?} frames={n}"));
+        // play a quiet tone from this process: if exclusion works, the capture stays (near) silent
+        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+        let tone = cpal::default_host().default_output_device().and_then(|dev| {
+            let cfg: cpal::StreamConfig = dev.default_output_config().ok()?.into();
+            let (rate, ch) = (cfg.sample_rate.0 as f32, cfg.channels as usize);
+            let mut t = 0f32;
+            let s = dev
+                .build_output_stream(
+                    &cfg,
+                    move |out: &mut [f32], _| {
+                        for f in out.chunks_mut(ch) {
+                            let v = (t * 440.0 * std::f32::consts::TAU / rate).sin() * 0.05;
+                            t += 1.0;
+                            f.iter_mut().for_each(|x| *x = v);
+                        }
+                    },
+                    |_| {},
+                    None,
+                )
+                .ok()?;
+            s.play().ok()?;
+            Some(s)
+        });
+        let (mut n, mut peak) = (0usize, 0f32);
+        let r = loopback::capture_excluding_self(stop, || {}, |d| {
+            n += d.len() / 2;
+            peak = d.iter().fold(peak, |p, x| p.max(x.abs()));
+        });
+        drop(tone);
+        let _ = std::fs::write(args.get(2).cloned().unwrap_or_else(|| "selftest.txt".into()), format!("{r:?} frames={n} peak={peak:.4} (own tone 0.05; ~0 means diskurt is excluded)"));
         return Ok(());
     }
     // installed copies always start through the launcher, which checks for updates first
@@ -82,8 +109,6 @@ fn main() -> eframe::Result<()> {
     if std::env::var_os("DISKURT_DATA_DIR").is_none() && !single_instance() {
         return Ok(());
     }
-    // very first start: open maximized instead of wherever Windows drops a new window
-    let first_run = !settings::data_dir().join("settings.json").exists();
     let s = settings::Settings::load();
     let start_hidden = std::env::args().any(|a| a == "--tray");
     unsafe {
@@ -104,7 +129,7 @@ fn main() -> eframe::Result<()> {
             .with_visible(!start_hidden)
             .with_decorations(!s.custom_titlebar)
             .with_resizable(true)
-            .with_maximized(first_run),
+            .with_maximized(true),
         vsync: true,
         hardware_acceleration: eframe::HardwareAcceleration::Required,
         ..Default::default()

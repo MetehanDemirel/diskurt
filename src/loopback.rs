@@ -35,17 +35,23 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
 }
 
 /// Capture 48 kHz stereo f32 of everything except this process tree until `stop` is set.
-/// Blocks the calling thread.
-pub fn capture_excluding_self(stop: Arc<AtomicBool>, mut on_data: impl FnMut(&[f32])) -> anyhow::Result<()> {
+/// `on_ready` runs once capture has really started. Blocks the calling thread.
+pub fn capture_excluding_self(stop: Arc<AtomicBool>, on_ready: impl FnOnce(), mut on_data: impl FnMut(&[f32])) -> anyhow::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let r = run(&stop, &mut on_data);
+        let mut ready = Some(on_ready);
+        let mut ready_dyn = move || {
+            if let Some(f) = ready.take() {
+                f();
+            }
+        };
+        let r = run(&stop, &mut ready_dyn, &mut on_data);
         CoUninitialize();
         r
     }
 }
 
-unsafe fn run(stop: &AtomicBool, on_data: &mut dyn FnMut(&[f32])) -> anyhow::Result<()> {
+unsafe fn run(stop: &AtomicBool, on_ready: &mut dyn FnMut(), on_data: &mut dyn FnMut(&[f32])) -> anyhow::Result<()> {
     let params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -89,6 +95,7 @@ unsafe fn run(stop: &AtomicBool, on_data: &mut dyn FnMut(&[f32])) -> anyhow::Res
     client.SetEventHandle(data_ev)?;
     let cap: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
+    on_ready();
     let mut silence = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         WaitForSingleObject(data_ev, 100);

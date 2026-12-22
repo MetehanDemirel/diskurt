@@ -1,6 +1,6 @@
-//! Emoji: the full Unicode set (incl. flags) from the Twemoji sprite sheet (emoji-datasource,
-//! downloaded once into the data folder), plus crisp embedded Twemoji PNGs for common ones.
-//! Also :shortcode: replacement and the picker's categories.
+//! Emoji: the full Unicode set (incl. flags) drawn from Apple's 64 px sprite sheet
+//! (emoji-datasource-apple, downloaded once into the data folder and mipmapped so it stays sharp
+//! at any size). Also :shortcode: replacement, recents and the picker's categories.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -12,7 +12,7 @@ pub enum Target {
     Dm,
 }
 
-pub const QUICK: [&str; 8] = ["👍", "😂", "❤️", "🔥", "😮", "😢", "🎉", "💀"];
+pub const QUICK: [&str; 8] = ["😭", "🤍", "😂", "👍", "❤️", "🔥", "💀", "🎉"];
 
 /// (tab icon, name)
 pub const CATEGORIES: [(&str, &str); 9] = [
@@ -65,6 +65,20 @@ fn table() -> &'static Table {
         }
         Table { defs, by_key, by_name }
     })
+}
+
+/// The table entry for an emoji, if we know it.
+pub fn def(e: &str) -> Option<&'static Def> {
+    let t = table();
+    t.by_key.get(&strip(e)).map(|i| &t.defs[*i])
+}
+
+pub fn index_of(d: &Def) -> Option<usize> {
+    table().by_key.get(&strip(&d.ch)).copied()
+}
+
+pub fn def_at(i: usize) -> Option<&'static Def> {
+    table().defs.get(i)
 }
 
 pub fn in_category(cat: usize) -> impl Iterator<Item = &'static Def> {
@@ -138,24 +152,12 @@ pub fn suggest(prefix: &str) -> Vec<(String, &'static str)> {
 
 // ---------------- images ----------------
 
-include!(concat!(env!("OUT_DIR"), "/twemoji.rs"));
-
-fn key(e: &str) -> String {
-    let cps: Vec<u32> = e.chars().map(|c| c as u32).collect();
-    let keep_fe0f = cps.contains(&0x200d);
-    cps.iter().filter(|c| keep_fe0f || **c != 0xfe0f).map(|c| format!("{c:x}")).collect::<Vec<_>>().join("-")
-}
-
-fn png(e: &str) -> Option<&'static [u8]> {
-    let k = key(e);
-    TWEMOJI.binary_search_by(|(n, _)| (*n).cmp(k.as_str())).ok().map(|i| TWEMOJI[i].1)
-}
-
-const SHEET_URL: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource-twitter@15.1.2/img/twitter/sheets/32.png";
-const CELL: f32 = 34.0;
+const SHEET_URL: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/sheets/64.png";
+/// 64 px images with 1 px padding on each side
+const CELL: f32 = 66.0;
 
 fn sheet_path() -> std::path::PathBuf {
-    crate::settings::sub_dir("emoji").join("twitter-32.png")
+    crate::settings::sub_dir("emoji").join("apple-64.png")
 }
 
 struct Sheet {
@@ -164,7 +166,6 @@ struct Sheet {
 }
 
 thread_local! {
-    static CACHE: std::cell::RefCell<HashMap<String, Option<egui::TextureHandle>>> = Default::default();
     static SHEET: std::cell::RefCell<Option<Sheet>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -173,10 +174,15 @@ static SHEET_RGBA: std::sync::Mutex<Option<egui::ColorImage>> = std::sync::Mutex
 /// Load (downloading the first time) the emoji sheet in the background.
 pub fn init(ctx: &egui::Context) {
     let ctx = ctx.clone();
+    // the old Twemoji sheet isn't used any more
+    let _ = std::fs::remove_file(crate::settings::sub_dir("emoji").join("twitter-32.png"));
     std::thread::spawn(move || {
         let path = sheet_path();
         if !path.exists() {
-            let _ = crate::net::download(SHEET_URL, &path, 20 * 1024 * 1024, |_, _| true);
+            let tmp = path.with_extension("part");
+            if crate::net::download(SHEET_URL, &tmp, 40 * 1024 * 1024, |_, _| true).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
         let Ok(bytes) = std::fs::read(&path) else { return };
         let Ok(img) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) else {
@@ -196,7 +202,9 @@ fn with_sheet<R>(ctx: &egui::Context, f: impl FnOnce(&Sheet) -> R) -> Option<R> 
         if s.is_none() {
             if let Some(img) = SHEET_RGBA.lock().unwrap().take() {
                 let size = egui::vec2(img.size[0] as f32, img.size[1] as f32);
-                *s = Some(Sheet { tex: ctx.load_texture("emoji-sheet", img, egui::TextureOptions::LINEAR), size });
+                // mipmaps keep 64 px art crisp when drawn at 16-24 px
+                let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+                *s = Some(Sheet { tex: ctx.load_texture("emoji-sheet", img, opts), size });
             }
         }
         s.as_ref().map(f)
@@ -205,25 +213,13 @@ fn with_sheet<R>(ctx: &egui::Context, f: impl FnOnce(&Sheet) -> R) -> Option<R> 
 
 /// Colour image of an emoji, sized by the caller.
 pub fn image(ctx: &egui::Context, e: &str) -> Option<egui::Image<'static>> {
-    let own = CACHE.with(|c| {
-        c.borrow_mut()
-            .entry(e.to_string())
-            .or_insert_with(|| {
-                let bytes = png(e)?;
-                let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba8();
-                let (w, h) = img.dimensions();
-                Some(ctx.load_texture(format!("emoji-{}", key(e)), egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img), egui::TextureOptions::LINEAR))
-            })
-            .clone()
-    });
-    if let Some(t) = own {
-        return Some(egui::Image::new((t.id(), t.size_vec2())));
-    }
     let t = table();
     let d = &t.defs[*t.by_key.get(&strip(e))?];
     with_sheet(ctx, |s| {
-        let min = egui::pos2((d.x as f32 * CELL + 1.0) / s.size.x, (d.y as f32 * CELL + 1.0) / s.size.y);
-        let max = egui::pos2(((d.x as f32 + 1.0) * CELL - 1.0) / s.size.x, ((d.y as f32 + 1.0) * CELL - 1.0) / s.size.y);
+        // sample a little inside the cell so neighbours never bleed in at small mip levels
+        let inset = 1.5;
+        let min = egui::pos2((d.x as f32 * CELL + inset) / s.size.x, (d.y as f32 * CELL + inset) / s.size.y);
+        let max = egui::pos2(((d.x as f32 + 1.0) * CELL - inset) / s.size.x, ((d.y as f32 + 1.0) * CELL - inset) / s.size.y);
         egui::Image::new((s.tex.id(), egui::vec2(32.0, 32.0))).uv(egui::Rect::from_min_max(min, max))
     })
 }
@@ -240,7 +236,28 @@ pub fn paint(ui: &egui::Ui, rect: egui::Rect, e: &str) -> bool {
 }
 
 fn known(e: &str) -> bool {
-    png(e).is_some() || table().by_key.contains_key(&strip(e))
+    table().by_key.contains_key(&strip(e))
+}
+
+/// Remember an emoji as recently used (newest first, 24 kept).
+pub fn remember(recent: &mut Vec<String>, e: &str) {
+    recent.retain(|x| x != e);
+    recent.insert(0, e.to_string());
+    recent.truncate(24);
+}
+
+/// Quick reactions for the hover bar / menu: recents first, then Discord-ish defaults.
+pub fn quick(recent: &[String], n: usize) -> Vec<String> {
+    let mut v: Vec<String> = recent.iter().take(n).cloned().collect();
+    for d in QUICK {
+        if v.len() >= n {
+            break;
+        }
+        if !v.iter().any(|x| x == d) {
+            v.push(d.to_string());
+        }
+    }
+    v
 }
 
 pub enum Seg<'a> {
