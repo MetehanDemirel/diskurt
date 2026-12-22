@@ -320,7 +320,7 @@ fn fix_window_styles() {
     }
     unsafe {
         let st = GetWindowLongPtrW(h, GWL_STYLE);
-        SetWindowLongPtrW(h, GWL_STYLE, st | (WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU) as isize);
+        SetWindowLongPtrW(h, GWL_STYLE, (st | WS_MINIMIZEBOX as isize) & !((WS_SYSMENU | WS_MAXIMIZEBOX) as isize));
     }
 }
 
@@ -366,7 +366,7 @@ pub struct App {
     profile_card: Option<(u16, egui::Pos2)>,
     emoji_open: Option<emoji::Target>,
     collapsed: HashSet<bool>,
-    sent_profile: (String, u32, String, String, u8),
+    sent_profile: (String, u32, String, String, u8, Option<String>, Option<String>),
     _tray: Option<tray_icon::TrayIcon>,
     browser: Option<crate::discovery::Browser>,
     advertiser: Option<crate::discovery::Advertiser>,
@@ -416,6 +416,14 @@ pub struct App {
     server_edit_req: bool,
     /// message being forwarded: (text, local file)
     forward: Option<(String, Option<std::path::PathBuf>)>,
+    /// files waiting for Send in the channel composer / DM composer
+    pending: Vec<std::path::PathBuf>,
+    dm_pending: Vec<std::path::PathBuf>,
+    drag_channel: Option<u32>,
+    drag_user: Option<u16>,
+    chat_at_bottom: bool,
+    scroll_bottom: bool,
+    seen_count: usize,
 }
 
 fn list_ips() -> Vec<(String, Ipv4Addr)> {
@@ -543,11 +551,13 @@ impl App {
         let ffmpeg_ok = video::ffmpeg_available(&s);
         s.save();
         let bind_ip: IpAddr = s.bind_ip.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let peer = crate::peer::PeerService::start(bind_ip, s.dm_port, crate::peer::Profile { uid: s.uid.clone(), name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence, dm_port: 0 });
+        let peer = crate::peer::PeerService::start(bind_ip, s.dm_port, crate::peer::Profile { uid: s.uid.clone(), name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence, dm_port: 0, avatar: s.avatar.clone(), banner: s.banner.clone() });
         peer.set_ctx(&cc.egui_ctx);
         emoji::init(&cc.egui_ctx);
         let icon_tex = cc.egui_ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::icon::icon_rgba(128)), egui::TextureOptions::LINEAR);
         cc.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("app-icon"), icon_tex));
+        // snappier wheel scrolling in long chats
+        cc.egui_ctx.options_mut(|o| o.line_scroll_speed = 110.0);
         let mut app = Self {
             saved: s.clone(),
             ips,
@@ -622,6 +632,13 @@ impl App {
             control_last: (Instant::now(), None, egui::Modifiers::NONE),
             server_edit_req: false,
             forward: None,
+            pending: Vec::new(),
+            dm_pending: Vec::new(),
+            drag_channel: None,
+            drag_user: None,
+            chat_at_bottom: true,
+            scroll_bottom: false,
+            seen_count: 0,
             s,
         };
         if app.s.auto_host {
@@ -656,7 +673,7 @@ impl App {
             match server::start(bind, port, self.s.password.clone(), None, self.s.video_queue_frames, self.s.tcp_nodelay, crate::settings::sub_dir("server")) {
                 Ok(srv) => {
                     let addr = if bind.is_unspecified() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port) } else { srv.addr };
-                    let names = srv.names_fn();
+                    let names = srv.activity_fn();
                     let server_name = srv.name_fn();
                     let (instance, pw): (u64, bool) = (rand::random(), !self.s.password.is_empty());
                     let host_name = self.s.nickname.clone();
@@ -701,7 +718,7 @@ impl App {
         match Client::connect(&self.s, self.bind(), addr, self.peer.port, ctx.clone()) {
             Ok(c) => {
                 c.set_profile(&self.s);
-                self.sent_profile = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence);
+                self.sent_profile = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence, self.s.avatar.clone(), self.s.banner.clone());
                 // land in the first text channel; voice is joined only when you click a voice channel
                 let first_text = c.session.lock().channels.iter().find(|c| !c.voice).map(|c| c.id);
                 self.view = View::Text(first_text.unwrap_or(1));
@@ -1044,7 +1061,7 @@ impl App {
                 });
             });
             ui.add_space(14.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(720.0);
                 match self.tab {
                     Tab::Profile => self.tab_profile(ui),
@@ -1087,6 +1104,26 @@ impl App {
                 section(ui, "ABOUT ME");
                 ui.add(egui::TextEdit::multiline(&mut self.s.about).char_limit(400).desired_rows(4).desired_width(320.0).margin(Vec2::new(10.0, 8.0)));
                 ui.add_space(12.0);
+                section(ui, "PICTURE & BANNER");
+                ui.horizontal(|ui| {
+                    if ui.button("Change picture").clicked() {
+                        if let Some(a) = dialogs::pick_image(256, 256, false) {
+                            self.s.avatar = Some(a);
+                        }
+                    }
+                    if self.s.avatar.is_some() && ui.small_button("Remove").clicked() {
+                        self.s.avatar = None;
+                    }
+                    if ui.button("Change banner").clicked() {
+                        if let Some(b) = dialogs::pick_image(720, 240, true) {
+                            self.s.banner = Some(b);
+                        }
+                    }
+                    if self.s.banner.is_some() && ui.small_button("Remove").clicked() {
+                        self.s.banner = None;
+                    }
+                });
+                ui.add_space(12.0);
                 section(ui, "PROFILE COLOR");
                 ui.horizontal_wrapped(|ui| {
                     let mut swatch = |ui: &mut egui::Ui, c: u32| {
@@ -1126,8 +1163,11 @@ impl App {
                 joined: 0,
                 role: 0,
                 presence: self.s.presence,
+                avatar: self.s.avatar.clone(),
+                banner: self.s.banner.clone(),
                 ..Default::default()
             };
+            session_ui::register_avatar(ui.ctx(), my_id, &info.name, info.avatar.as_deref());
             ui.vertical(|ui| {
                 section(ui, "PREVIEW");
                 session_ui::profile_card_body(ui, &info);
@@ -1738,7 +1778,7 @@ impl App {
         if let Some(c) = &self.client {
             card(ui, |ui| {
                 section(ui, "LOG");
-                egui::ScrollArea::vertical().id_salt("log").max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
+                egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("log").max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
                     for l in c.log.lock().iter() {
                         ui.label(RichText::new(l).small().monospace().color(th().muted));
                     }
@@ -1809,6 +1849,15 @@ fn dev_combo(ui: &mut egui::Ui, id: &str, v: &mut String, devs: &[String]) -> bo
     *v != before
 }
 
+/// Thin progress bar drawn by hand (egui's looked empty on some themes).
+pub fn bar(ui: &mut egui::Ui, frac: f32, w: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), Sense::hover());
+    ui.painter().rect_filled(r, 3.0, th().active);
+    let mut f = r;
+    f.set_width(r.width() * frac.clamp(0.0, 1.0));
+    ui.painter().rect_filled(f, 3.0, th().accent);
+}
+
 pub fn transfer_row(ui: &mut egui::Ui, t: &crate::files::Transfer) {
     let done = t.done.load(Ordering::Relaxed);
     let frac = if t.size > 0 { done as f32 / t.size as f32 } else { 1.0 };
@@ -1825,11 +1874,15 @@ pub fn transfer_row(ui: &mut egui::Ui, t: &crate::files::Transfer) {
             }
         });
     } else {
-        ui.horizontal(|ui| {
-            ui.add(egui::ProgressBar::new(frac).desired_width(280.0).text(format!("{} / {} · {:.1} MB/s", human(done), human(t.size), done as f64 / secs / 1e6)));
-            if ui.small_button("Cancel").clicked() {
-                t.cancel.store(true, Ordering::Relaxed);
-            }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            bar(ui, frac, 300.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{:.0}% · {} / {} · {:.1} MB/s", frac * 100.0, human(done), human(t.size), done as f64 / secs / 1e6)).size(11.5).color(th().muted));
+                if ui.small_button("Cancel").clicked() {
+                    t.cancel.store(true, Ordering::Relaxed);
+                }
+            });
         });
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     }
@@ -2032,12 +2085,12 @@ impl eframe::App for App {
         self.draw_toasts(ctx);
         if self.s != self.saved && self.last_save.elapsed().as_secs_f32() > 0.5 {
             self.push_live();
-            let prof = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence);
+            let prof = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence, self.s.avatar.clone(), self.s.banner.clone());
             if prof != self.sent_profile && !self.s.nickname.trim().is_empty() {
                 if let Some(c) = &self.client {
                     c.set_profile(&self.s);
                 }
-                self.peer.set_me(crate::peer::Profile { uid: self.s.uid.clone(), name: self.s.nickname.clone(), color: self.s.color, status: self.s.status.clone(), about: self.s.about.clone(), presence: self.s.presence, dm_port: 0 });
+                self.peer.set_me(crate::peer::Profile { uid: self.s.uid.clone(), name: self.s.nickname.clone(), color: self.s.color, status: self.s.status.clone(), about: self.s.about.clone(), presence: self.s.presence, dm_port: 0, avatar: self.s.avatar.clone(), banner: self.s.banner.clone() });
                 self.sent_profile = prof;
             }
             self.s.save();

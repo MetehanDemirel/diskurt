@@ -424,10 +424,25 @@ impl Drop for Server {
 }
 
 impl Server {
-    /// Live list of connected names, for the LAN discovery beacon.
-    pub fn names_fn(&self) -> impl Fn() -> Vec<String> + Send + 'static {
+    /// Who's here and what they're doing, for the LAN discovery beacon: (name, activity).
+    pub fn activity_fn(&self) -> impl Fn() -> Vec<(String, String)> + Send + 'static {
         let st = self.state.clone();
-        move || st.lock().conns.values().map(|c| c.info.name.clone()).collect()
+        move || {
+            let st = st.lock();
+            st.conns
+                .values()
+                .map(|c| {
+                    let room = c.info.voice.and_then(|v| st.channels.iter().find(|ch| ch.id == v)).map(|ch| ch.name.clone());
+                    let what = match (&c.info.stream, room) {
+                        (Some(_), Some(r)) => format!("streaming in {r}"),
+                        (Some(_), None) => "streaming".to_string(),
+                        (None, Some(r)) => format!("in voice · {r}"),
+                        _ => String::new(),
+                    };
+                    (c.info.name.clone(), what)
+                })
+                .collect()
+        }
     }
     pub fn name_fn(&self) -> impl Fn() -> String + Send + 'static {
         let st = self.state.clone();
@@ -869,7 +884,7 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             let info = st.server_info();
             st.broadcast(&S2C::Server(info), None);
         }
-        C2S::Profile { name, color, status, about, presence } => {
+        C2S::Profile { name, color, status, about, presence, avatar, banner } => {
             let name: String = name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
             let Some(c) = st.conns.get_mut(&id) else { return };
             if !name.is_empty() {
@@ -879,6 +894,8 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             c.info.status = status.chars().take(80).collect();
             c.info.about = about.chars().take(400).collect();
             c.info.presence = presence.min(2);
+            c.info.avatar = avatar.filter(|a| a.len() < 96 * 1024);
+            c.info.banner = banner.filter(|b| b.len() < 200 * 1024);
             let info = c.info.clone();
             st.broadcast(&S2C::UserUpdate(info), None);
             st.remember(id);
@@ -951,6 +968,30 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
                 st.channels.swap(pos, o);
                 st.refresh_visibility();
             }
+        }
+        C2S::PlaceChannel { id: cid, after } => {
+            if st.rank(id) < ROLE_ADMIN || after == Some(cid) {
+                return;
+            }
+            let Some(pos) = st.channels.iter().position(|c| c.id == cid) else { return };
+            let ch = st.channels.remove(pos);
+            let at = match after {
+                Some(a) => st.channels.iter().position(|c| c.id == a).map(|i| i + 1).unwrap_or(st.channels.len()),
+                None => st.channels.iter().position(|c| c.voice == ch.voice).unwrap_or(st.channels.len()),
+            };
+            st.channels.insert(at, ch);
+            st.refresh_visibility();
+        }
+        C2S::MoveUser { user, channel } => {
+            if st.rank(id) < ROLE_MOD || (user != id && st.rank(user) > st.rank(id)) || !st.channels.iter().any(|c| c.id == channel && c.voice) {
+                return;
+            }
+            let Some(c) = st.conns.get_mut(&user) else { return };
+            if c.info.voice.is_none() {
+                return;
+            }
+            c.info.voice = Some(channel);
+            st.broadcast(&S2C::Voice { id: user, channel: Some(channel) }, None);
         }
         C2S::DeleteChannel(cid) => {
             if st.rank(id) < ROLE_ADMIN || st.channels.len() <= 1 {
@@ -1053,6 +1094,12 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
         }
         C2S::Watch { user, on } => {
             let (header, gop) = st.conns.get(&user).map(|c| (c.header.clone(), c.gop.clone())).unwrap_or_default();
+            if user != id {
+                let was = st.conns.get(&id).map(|c| c.watching.contains(&user)).unwrap_or(false);
+                if was != on {
+                    st.send_to(user, &S2C::Viewer { user: id, on });
+                }
+            }
             if let Some(c) = st.conns.get_mut(&id) {
                 if on {
                     c.watching.insert(user);

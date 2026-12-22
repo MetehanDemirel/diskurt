@@ -10,6 +10,7 @@ pub enum Confirm {
     DeleteChannel(u32, String),
     DeleteRole(u32, String),
     Forget(String),
+    Switch(std::net::SocketAddr, String),
 }
 
 pub struct ChannelEdit {
@@ -53,6 +54,24 @@ pub const TEMPLATES: &[(&str, &str, &[(&str, bool)])] = &[
     ("Study / work", "Focus rooms and a place for links", &[("general", false), ("links", false), ("files", false), ("Focus Room", true), ("Meeting", true)]),
     ("Minimal", "One text and one voice channel", &[("general", false), ("Voice", true)]),
 ];
+
+/// Pick an image, center-crop it to `w`×`h` and return it base64 (JPEG for banners, PNG otherwise).
+pub fn pick_image(w: u32, h: u32, jpeg: bool) -> Option<String> {
+    let p = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()?;
+    let img = image::open(p).ok()?;
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let k = (iw / w as f32).min(ih / h as f32);
+    let (cw, ch) = ((w as f32 * k) as u32, (h as f32 * k) as u32);
+    let img = img.crop_imm((img.width() - cw) / 2, (img.height() - ch) / 2, cw, ch).resize_exact(w, h, image::imageops::FilterType::Lanczos3);
+    let mut buf = std::io::Cursor::new(Vec::new());
+    if jpeg {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82).encode_image(&img.to_rgb8()).ok()?;
+    } else {
+        img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
+    }
+    use base64::Engine;
+    Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
+}
 
 /// Pick an image and turn it into a 128×128 PNG (center crop), base64.
 pub fn pick_icon() -> Option<String> {
@@ -122,7 +141,7 @@ impl App {
             let preview: String = if text.is_empty() { file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { text.chars().take(120).collect() };
             ui.label(RichText::new(preview).color(th().muted));
             ui.separator();
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).max_height(320.0).show(ui, |ui| {
                 if !chans.is_empty() {
                     section(ui, "CHANNELS");
                     for (id, n) in &chans {
@@ -172,6 +191,7 @@ impl App {
             Confirm::Leave => ("Leave server?", "You can join again any time from the + button.".to_string(), "Leave"),
             Confirm::DeleteChannel(_, n) => ("Delete channel?", format!("#{n} and all of its messages will be deleted for everyone. This can't be undone."), "Delete channel"),
             Confirm::DeleteRole(_, n) => ("Delete role?", format!("The role \"{n}\" is removed from everyone and from channel permissions."), "Delete role"),
+            Confirm::Switch(_, n) => ("Switch server?", format!("You'll leave your current server and join {n}. You can only be in one server at a time."), "Switch"),
             Confirm::Forget(_) => ("Remove from your list?", "They'll come back if you meet them in a server again. Your DM history is kept.".to_string(), "Remove"),
         };
         modal_bg(ctx, "confirm");
@@ -208,6 +228,11 @@ impl App {
                             cl.send(C2S::DeleteRole(id));
                         }
                     }
+                    Confirm::Switch(addr, _) => {
+                        self.leave();
+                        self.s.host_addr = addr.ip().to_string();
+                        self.join_addr(ctx, addr);
+                    }
                     Confirm::Forget(uid) => {
                         self.peer.forget(&uid);
                         if self.dm_open.as_deref() == Some(uid.as_str()) {
@@ -231,11 +256,12 @@ impl App {
         };
         let (roles, users) = {
             let ss = c.session.lock();
-            let users: HashMap<String, String> = ss.users.values().filter(|u| !u.uid.is_empty()).map(|u| (u.uid.clone(), u.name.clone())).collect();
+            let mut users: Vec<(String, String)> = ss.users.values().filter(|u| !u.uid.is_empty()).map(|u| (u.uid.clone(), u.name.clone())).collect();
+            users.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
             (ss.server.roles.clone(), users)
         };
         // people who aren't online right now but are named in overwrites
-        let mut known = users.clone();
+        let mut known: HashMap<String, String> = users.iter().cloned().collect();
         for (uid, ct) in self.peer.contacts.lock().iter() {
             known.entry(uid.clone()).or_insert_with(|| ct.profile.name.clone());
         }
@@ -247,6 +273,7 @@ impl App {
         let mut mv: Option<bool> = None;
         egui::Window::new(format!("{} {}", if ed.voice { "🔊" } else { "#" }, ed.name)).id(egui::Id::new("chan-edit")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
             ui.set_width(600.0);
+            ui.set_max_height(520.0);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut ed.tab, 0, semibold("Overview", 13.5));
                 ui.selectable_value(&mut ed.tab, 1, semibold("Permissions", 13.5));
@@ -260,16 +287,7 @@ impl App {
                     section(ui, "TOPIC");
                     ui.add(egui::TextEdit::multiline(&mut ed.topic).char_limit(200).desired_rows(2).hint_text("What's this channel for?").desired_width(f32::INFINITY));
                 }
-                ui.add_space(8.0);
-                section(ui, "POSITION");
-                ui.horizontal(|ui| {
-                    if ui.button("▲ Move up").clicked() {
-                        mv = Some(true);
-                    }
-                    if ui.button("▼ Move down").clicked() {
-                        mv = Some(false);
-                    }
-                });
+                ui.label(RichText::new("Tip: drag channels in the sidebar to reorder them.").small().color(th().faint));
                 ui.add_space(8.0);
                 if ui.add(egui::Button::new(RichText::new("Delete channel").color(Color32::WHITE)).fill(RED.gamma_multiply(0.8))).clicked() {
                     delete = true;
@@ -348,7 +366,7 @@ impl App {
                             }
                         });
                     });
-                    ui.separator();
+                    ui.add_space(14.0);
                     ui.vertical(|ui| {
                         let Some(sel) = ed.sel.clone() else { return };
                         let Some(o) = ed.overwrites.iter_mut().find(|o| o.target == sel) else { return };
@@ -439,7 +457,7 @@ impl App {
                 }
             });
             ui.separator();
-            egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| match se.tab {
+            egui::ScrollArea::vertical().drag_to_scroll(false).max_height(460.0).show(ui, |ui| match se.tab {
                 0 => {
                     ui.horizontal(|ui| {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(80.0), Sense::click());

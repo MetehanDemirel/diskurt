@@ -4,6 +4,15 @@
 use super::*;
 use egui::{Align2, Rect};
 
+/// Smooth when scaled down (mipmaps) and up.
+pub fn video_tex_opts() -> egui::TextureOptions {
+    egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR }
+}
+
+fn paint_video(p: &egui::Painter, r: Rect, t: egui::TextureId) {
+    p.add(egui::epaint::RectShape::filled(r, 6.0, Color32::WHITE).with_texture(t, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
+}
+
 pub struct PlayerView {
     pub title: String,
     /// local file, or the URL it came from
@@ -14,6 +23,8 @@ pub struct PlayerView {
     pub tex: Option<egui::TextureHandle>,
     pub seq: u64,
     pub scrub: Option<f64>,
+    /// playing inside this attachment's message instead of the big player
+    pub inline: Option<u64>,
 }
 
 fn fmt_time(t: f64) -> String {
@@ -28,13 +39,84 @@ impl App {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e.to_string())),
         };
-        self.player = Some(PlayerView { title, source: path.to_string_lossy().to_string(), player, download: None, error, tex: None, seq: 0, scrub: None });
+        self.player = Some(PlayerView { title, source: path.to_string_lossy().to_string(), player, download: None, error, tex: None, seq: 0, scrub: None, inline: None });
+    }
+
+    /// Play a video inside its message.
+    pub(super) fn play_inline(&mut self, ctx: &egui::Context, path: std::path::PathBuf, title: String, id: u64) {
+        self.play_file(ctx, path, title);
+        if let Some(p) = &mut self.player {
+            p.inline = Some(id);
+        }
+    }
+
+    /// The small player drawn in a message: video, play/pause, seek, volume, expand, close.
+    pub(super) fn inline_player(&mut self, ui: &mut egui::Ui, w: f32) {
+        let ctx = ui.ctx().clone();
+        let mut expand = false;
+        let mut close = false;
+        let Some(pv) = self.player.as_mut() else { return };
+        let Some(p) = pv.player.as_mut() else {
+            ui.label(RichText::new(pv.error.clone().unwrap_or_else(|| "Loading…".into())).color(th().muted));
+            return;
+        };
+        let vid = Vec2::new(p.info.w as f32, p.info.h as f32);
+        let k = (w / vid.x).min(260.0 / vid.y);
+        let (r, resp) = ui.allocate_exact_size(vid * k, Sense::click());
+        ui.painter().rect_filled(r, 6.0, Color32::BLACK);
+        if let Some(t) = &pv.tex {
+            paint_video(ui.painter(), r, t.id());
+        }
+        if resp.clicked() {
+            let pz = p.is_paused();
+            p.set_paused(!pz);
+        }
+        if resp.double_clicked() {
+            expand = true;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let paused = p.is_paused() || p.ended.load(Ordering::SeqCst);
+            if ui.add(egui::Button::new(RichText::new(if paused { "▶" } else { "⏸" }).size(13.0)).frame(false)).clicked() {
+                p.set_paused(!paused);
+            }
+            let dur = p.info.duration.max(0.1);
+            let mut t = pv.scrub.unwrap_or_else(|| p.position());
+            ui.label(RichText::new(fmt_time(t)).monospace().size(11.0).color(th().muted));
+            ui.spacing_mut().slider_width = (r.width() - 190.0).max(60.0);
+            let sr = ui.add(egui::Slider::new(&mut t, 0.0..=dur).show_value(false));
+            if sr.dragged() {
+                pv.scrub = Some(t);
+            }
+            if sr.drag_stopped() || (sr.changed() && !sr.dragged()) {
+                p.seek(t);
+                pv.scrub = None;
+            }
+            let mut vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
+            ui.spacing_mut().slider_width = 50.0;
+            if ui.add(egui::Slider::new(&mut vol, 0.0..=2.0).show_value(false)).on_hover_text("Volume").changed() {
+                p.volume.store(vol.to_bits(), Ordering::Relaxed);
+            }
+            if ui.add(egui::Button::new(icon(ic::MAXIMIZE, 13.0)).frame(false)).on_hover_text("Bigger player").clicked() {
+                expand = true;
+            }
+            if ui.add(egui::Button::new(icon(ic::X, 13.0)).frame(false)).on_hover_text("Close").clicked() {
+                close = true;
+            }
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        if expand {
+            pv.inline = None;
+        }
+        if close {
+            self.player = None;
+        }
     }
 
     pub(super) fn play_url(&mut self, ctx: &egui::Context, url: String) {
         let title = url.rsplit('/').next().unwrap_or("video").split('?').next().unwrap_or("video").to_string();
         let dl = crate::player::fetch(&url, ctx.clone());
-        self.player = Some(PlayerView { title, source: url, player: None, download: Some(dl), error: None, tex: None, seq: 0, scrub: None });
+        self.player = Some(PlayerView { title, source: url, player: None, download: Some(dl), error: None, tex: None, seq: 0, scrub: None, inline: None });
     }
 
     /// Full-window image viewer: scroll to zoom (around the cursor), drag to pan,
@@ -158,14 +240,28 @@ impl App {
                 pv.download = None;
             }
         }
+        if let Some(p) = pv.player.as_ref() {
+            let f = p.frame.lock();
+            if f.seq != pv.seq && f.rgba.len() == (f.w * f.h * 4) as usize {
+                let img = egui::ColorImage::from_rgba_unmultiplied([f.w as usize, f.h as usize], &f.rgba);
+                match &mut pv.tex {
+                    Some(t) => t.set(img, video_tex_opts()),
+                    None => pv.tex = Some(ctx.load_texture("player", img, video_tex_opts())),
+                }
+                pv.seq = f.seq;
+            }
+        }
+        if pv.inline.is_some() {
+            return;
+        }
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.screen_rect();
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         egui::Area::new(egui::Id::new("player")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
             let bg = ui.interact(screen, egui::Id::new("player-bg"), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if fullscreen { 255 } else { 238 }));
-            let area = Rect::from_min_max(screen.min + Vec2::new(20.0, 50.0), screen.max - Vec2::new(20.0, 80.0));
-            let area = if fullscreen { Rect::from_min_max(screen.min, screen.max - Vec2::new(0.0, 64.0)) } else { area };
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if fullscreen { 255 } else { 200 }));
+            // a comfortable size in the middle of the window, not edge to edge
+            let area = if fullscreen { Rect::from_min_max(screen.min, screen.max - Vec2::new(0.0, 64.0)) } else { Rect::from_center_size(screen.center() - Vec2::new(0.0, 20.0), Vec2::new(screen.width() * 0.72, screen.height() * 0.70)) };
             ui.painter().text(egui::pos2(screen.left() + 24.0, screen.top() + 28.0), Align2::LEFT_CENTER, &pv.title, FontId::new(14.0, FontFamily::Name("semibold".into())), Color32::WHITE);
             if let Some(e) = &pv.error {
                 ui.painter().text(area.center(), Align2::CENTER_CENTER, format!("Can't play this video: {e}"), FontId::proportional(15.0), Color32::from_rgb(0xfc, 0xa5, 0xa5));
@@ -180,23 +276,12 @@ impl App {
                 }
                 return;
             };
-            {
-                let f = p.frame.lock();
-                if f.seq != pv.seq && f.rgba.len() == (f.w * f.h * 4) as usize {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([f.w as usize, f.h as usize], &f.rgba);
-                    match &mut pv.tex {
-                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                        None => pv.tex = Some(ctx.load_texture("player", img, egui::TextureOptions::LINEAR)),
-                    }
-                    pv.seq = f.seq;
-                }
-            }
             let vid = Vec2::new(p.info.w as f32, p.info.h as f32);
             let k = (area.width() / vid.x).min(area.height() / vid.y);
             let vr = Rect::from_center_size(area.center(), vid * k);
             match &pv.tex {
                 Some(t) => {
-                    ui.painter().image(t.id(), vr, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    paint_video(ui.painter(), vr, t.id());
                 }
                 None => {
                     ui.painter().text(vr.center(), Align2::CENTER_CENTER, "…", FontId::proportional(28.0), Color32::WHITE);
@@ -223,7 +308,7 @@ impl App {
                 close = true;
             }
             // controls
-            let bar = Rect::from_min_max(egui::pos2(screen.left() + 20.0, screen.bottom() - 58.0), egui::pos2(screen.right() - 20.0, screen.bottom() - 14.0));
+            let bar = if fullscreen { Rect::from_min_max(egui::pos2(screen.left() + 20.0, screen.bottom() - 58.0), egui::pos2(screen.right() - 20.0, screen.bottom() - 14.0)) } else { Rect::from_min_max(egui::pos2(vr.left(), vr.bottom() + 10.0), egui::pos2(vr.right(), vr.bottom() + 54.0)) };
             let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
             egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 4)).show(&mut bu, |ui| {
                 ui.set_width(bar.width() - 20.0);
@@ -293,7 +378,7 @@ impl App {
             let vid = egui::ViewportId::from_hash_of(("popout", id));
             ctx.show_viewport_immediate(
                 vid,
-                egui::ViewportBuilder::default().with_title(format!("{name}'s stream — diskurt")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]).with_icon(std::sync::Arc::new(egui::IconData { rgba: crate::icon::icon_rgba(64), width: 64, height: 64 })),
+                egui::ViewportBuilder::default().with_title(format!("{name}'s stream — diskurt")).with_always_on_top().with_inner_size([640.0, 360.0]).with_min_inner_size([320.0, 180.0]).with_icon(std::sync::Arc::new(egui::IconData { rgba: crate::icon::icon_rgba(64), width: 64, height: 64 })),
                 |ctx, _| {
                     let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                     egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {

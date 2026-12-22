@@ -90,7 +90,7 @@ impl Injector {
                 }
                 let scan = unsafe { MapVirtualKeyW(*vk as u32, MAPVK_VK_TO_VSC) } as u16;
                 let ext = matches!(*vk, 0x21..=0x28 | 0x2D | 0x2E | 0xA3 | 0xA5 | 0x6F | 0x90);
-                let mut f = if ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
+                let mut f = KEYEVENTF_SCANCODE | if ext { KEYEVENTF_EXTENDEDKEY } else { 0 };
                 if !down {
                     f |= KEYEVENTF_KEYUP;
                     self.held.retain(|k| k != vk);

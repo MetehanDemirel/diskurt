@@ -107,14 +107,72 @@ pub fn presence_color(p: u8) -> Color32 {
     }
 }
 
+thread_local! {
+    /// custom profile pictures by (session id, name), with the hash of the image they came from
+    static AVATARS: std::cell::RefCell<HashMap<(u16, String), (u64, egui::TextureHandle)>> = Default::default();
+    static BANNERS: std::cell::RefCell<HashMap<u64, egui::TextureHandle>> = Default::default();
+}
+
+fn decode_b64(ctx: &egui::Context, b64: &str, name: &str) -> Option<egui::TextureHandle> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img), egui::TextureOptions::LINEAR))
+}
+
+/// Remember someone's profile picture so `draw_avatar` shows it.
+pub fn register_avatar(ctx: &egui::Context, id: u16, name: &str, b64: Option<&str>) {
+    AVATARS.with(|a| {
+        let mut a = a.borrow_mut();
+        let key = (id, name.to_string());
+        match b64 {
+            None => {
+                a.remove(&key);
+            }
+            Some(b) => {
+                let h = media::id_of(b);
+                if a.get(&key).map(|x| x.0) != Some(h) {
+                    if let Some(t) = decode_b64(ctx, b, "avatar") {
+                        a.insert(key, (h, t));
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn banner_tex(ctx: &egui::Context, b64: &str) -> Option<egui::TextureHandle> {
+    let h = media::id_of(b64);
+    BANNERS.with(|m| {
+        let mut m = m.borrow_mut();
+        if !m.contains_key(&h) {
+            let t = decode_b64(ctx, b64, "banner")?;
+            m.insert(h, t);
+        }
+        m.get(&h).cloned()
+    })
+}
+
+/// A texture painted into a rounded rectangle (a circle when the radius is half the size).
+pub fn paint_tex(p: &egui::Painter, r: Rect, tex: egui::TextureId, radius: egui::CornerRadius) {
+    p.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(tex, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
+}
+
 pub fn draw_avatar(p: &egui::Painter, center: Pos2, size: f32, id: u16, color: u32, name: &str, speaking: bool, dot: Option<Color32>, ring_bg: Color32) {
     let col = user_color(id, color);
+    let pic = AVATARS.with(|a| a.borrow().get(&(id, name.to_string())).map(|x| x.1.id()));
     p.circle_filled(center, size / 2.0, col);
+    if let Some(t) = pic {
+        paint_tex(p, Rect::from_center_size(center, Vec2::splat(size)), t, egui::CornerRadius::same((size / 2.0).min(255.0) as u8));
+    }
     if speaking {
         p.circle_stroke(center, size / 2.0 + 1.5, Stroke::new(2.5_f32, GREEN));
     }
-    let init = name.chars().next().unwrap_or('?').to_uppercase().to_string();
-    p.text(center, Align2::CENTER_CENTER, init, FontId::new(size * 0.44, FontFamily::Name("semibold".into())), Color32::WHITE);
+    if pic.is_none() {
+        let init = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+        p.text(center, Align2::CENTER_CENTER, init, FontId::new(size * 0.44, FontFamily::Name("semibold".into())), Color32::WHITE);
+    }
     if let Some(d) = dot {
         let c = center + Vec2::splat(size * 0.36);
         p.circle_filled(c, size * 0.17 + 2.0, ring_bg);
@@ -134,8 +192,14 @@ pub fn profile_card_body(ui: &mut egui::Ui, u: &UserInfo) {
     let col = user_color(u.id, u.color);
     egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).show(ui, |ui| {
         ui.set_width(w);
-        let (banner, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
-        ui.painter().rect_filled(banner, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, col.gamma_multiply(0.55));
+        register_avatar(ui.ctx(), u.id, &u.name, u.avatar.as_deref());
+        let bh = if u.banner.is_some() { 100.0 } else { 64.0 };
+        let (banner, _) = ui.allocate_exact_size(Vec2::new(w, bh), Sense::hover());
+        let top = egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 };
+        ui.painter().rect_filled(banner, top, col.gamma_multiply(0.55));
+        if let Some(t) = u.banner.as_deref().and_then(|b| banner_tex(ui.ctx(), b)) {
+            paint_tex(ui.painter(), banner, t.id(), top);
+        }
         draw_avatar(ui.painter(), banner.left_bottom() + Vec2::new(46.0, 4.0), 64.0, u.id, u.color, &u.name, false, Some(presence_color(u.presence)), th().card);
         ui.add_space(40.0);
         egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 14 }).show(ui, |ui| {
@@ -202,6 +266,9 @@ impl App {
         };
         for n in notices {
             self.toast("diskurt", &n, YELLOW);
+        }
+        for u in &users {
+            register_avatar(ctx, u.id, &u.name, u.avatar.as_deref());
         }
         if self.last_seen_sync.elapsed().as_secs() >= 3 {
             self.last_seen_sync = Instant::now();
@@ -309,15 +376,18 @@ impl App {
         if matches!(self.view, View::Text(_)) && !self.fullscreen {
             self.mini_player(ctx);
         }
+        self.end_drags(ctx);
         self.profile_popup(ctx, &mut acts);
         self.new_channel_dialog(ctx);
         self.go_live_dialog(ctx);
         if let View::Text(cid) = self.view {
             let mut dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
             dropped.extend(std::mem::take(&mut self.pasted_files));
-            for p in dropped {
-                self.share_path(cid, p);
+            if !dropped.is_empty() {
+                self.pending.extend(dropped);
+                self.focus_composer = true;
             }
+            let _ = cid;
         }
         self.apply(acts);
     }
@@ -387,7 +457,7 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 for (i, label) in &mons {
-                    let sel = self.s.monitor == *i;
+                    let sel = self.s.monitor == *i && self.s.capture != "camera";
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(136.0, 84.0), Sense::click());
                     let p = ui.painter();
                     p.rect_filled(r, 8.0, if sel { th().accent.gamma_multiply(0.25) } else { th().panel });
@@ -396,9 +466,33 @@ impl App {
                     p.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), th().text);
                     if resp.clicked() {
                         self.s.monitor = *i;
+                        if self.s.capture == "camera" {
+                            self.s.capture = "ddagrab".into();
+                        }
                     }
                 }
             });
+            let cams: Vec<String> = match ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))) {
+                Some(c) => c,
+                None => {
+                    let c = video::list_cameras(&self.s);
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("cams"), c.clone()));
+                    c
+                }
+            };
+            if !cams.is_empty() {
+                ui.add_space(6.0);
+                section(ui, "OR A CAMERA");
+                ui.horizontal_wrapped(|ui| {
+                    for cam in &cams {
+                        let sel = self.s.capture == "camera" && self.s.camera == *cam;
+                        if ui.add(egui::Button::new(format!("📷 {cam}")).fill(if sel { th().accent } else { th().active })).clicked() {
+                            self.s.capture = "camera".into();
+                            self.s.camera = cam.clone();
+                        }
+                    }
+                });
+            }
             ui.add_space(8.0);
             section(ui, "QUALITY");
             ui.horizontal_wrapped(|ui| {
@@ -466,11 +560,11 @@ impl App {
             let img = egui::ColorImage::from_rgba_unmultiplied([f.w as usize, f.h as usize], &f.rgba);
             match self.textures.get_mut(id) {
                 Some(t) => {
-                    t.0.set(img, egui::TextureOptions::LINEAR);
+                    t.0.set(img, super::viewers::video_tex_opts());
                     t.1 = f.seq;
                 }
                 None => {
-                    let t = ctx.load_texture(format!("s{id}"), img, egui::TextureOptions::LINEAR);
+                    let t = ctx.load_texture(format!("s{id}"), img, super::viewers::video_tex_opts());
                     self.textures.insert(*id, (t, f.seq));
                 }
             }
@@ -527,11 +621,10 @@ impl App {
                     let path = crate::files::cache_path(f.id, &f.name);
                     c.files.download(f.addr, f.id, f.name, f.size, path);
                 }
-                Act::Attach(ch) => {
+                Act::Attach(_) => {
                     if let Some(list) = rfd::FileDialog::new().pick_files() {
-                        for p in list {
-                            c.share_file(ch, p, &settings);
-                        }
+                        self.pending.extend(list);
+                        self.focus_composer = true;
                     }
                 }
                 Act::ToggleMute | Act::ToggleDeafen => {
@@ -561,6 +654,7 @@ impl App {
         let ss = c.session.lock();
         let me = ss.me().cloned();
         let is_host = me.as_ref().map(|u| u.can_manage_channels()).unwrap_or(false);
+        let can_move = me.as_ref().map(|u| u.can_moderate()).unwrap_or(false);
         let owner = me.as_ref().map(|u| u.host).unwrap_or(false);
         let my_voice = me.as_ref().and_then(|u| u.voice);
         let channels: Vec<Channel> = ss.channels.clone();
@@ -580,8 +674,9 @@ impl App {
 
         egui::SidePanel::left("sidebar").exact_width(248.0).resizable(false).frame(egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border))).show(ctx, |ui| {
             // header
-            egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 8, top: 10, bottom: 10 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 8, top: 9, bottom: 9 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                ui.set_height(30.0);
                 ui.horizontal(|ui| {
                     ui.add(egui::Label::new(semibold(&server_name, 15.0).color(th().strong)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -589,7 +684,7 @@ impl App {
                         if icon_btn(ui, ic::LOG_OUT, RED.gamma_multiply(0.9), if owner { "Close server" } else { "Leave server" }).clicked() {
                             acts.push(Act::Leave);
                         }
-                        ui.menu_button(icon(ic::MENU, 17.0).color(th().muted), |ui| {
+                        egui::menu::menu_custom_button(ui, egui::Button::new(icon(ic::MENU, 17.0).color(th().muted)).frame(false).min_size(Vec2::splat(30.0)), |ui| {
                             ui.set_min_width(220.0);
                             if ui.button(RichText::new(format!("Copy invite  ·  {invite}"))).clicked() {
                                 ui.ctx().copy_text(invite.clone());
@@ -713,7 +808,7 @@ impl App {
                 });
             });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(th().panel)).show_inside(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 10, bottom: 10 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     for (voice, title) in [(false, "Text Channels"), (true, "Voice Channels")] {
@@ -736,6 +831,7 @@ impl App {
                                 });
                             }
                         });
+                        let mut prev_same: Option<u32> = None;
                         for ch in channels.iter().filter(|c| c.voice == voice) {
                             let selected = match self.view {
                                 View::Text(id) => !voice && id == ch.id,
@@ -748,6 +844,29 @@ impl App {
                             let un = unread.get(&ch.id).copied().unwrap_or(0);
                             let mn = mentions.get(&ch.id).copied().unwrap_or(0);
                             let (rect, resp) = row(ui, selected, 32.0);
+                            // drag & drop: channels (admins) and people into voice channels (mods)
+                            if is_host && resp.drag_started() {
+                                self.drag_channel = Some(ch.id);
+                            }
+                            let hovered_drop = ui.ctx().pointer_hover_pos().map(|p| rect.contains(p)).unwrap_or(false);
+                            let released = ui.input(|i| i.pointer.any_released());
+                            if let Some(d) = self.drag_channel.filter(|d| *d != ch.id && hovered_drop && channels.iter().any(|c| c.id == *d && c.voice == voice)) {
+                                let upper = ui.ctx().pointer_hover_pos().map(|p| p.y < rect.center().y).unwrap_or(false);
+                                let y = if upper { rect.top() } else { rect.bottom() };
+                                ui.painter().line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(2.0_f32, th().accent));
+                                if released {
+                                    acts.push(Act::Send(C2S::PlaceChannel { id: d, after: if upper { prev_same } else { Some(ch.id) } }));
+                                }
+                            }
+                            if voice && hovered_drop {
+                                if let Some(u) = self.drag_user {
+                                    ui.painter().rect_stroke(rect, 6.0, Stroke::new(2.0_f32, th().accent), egui::StrokeKind::Inside);
+                                    if released {
+                                        acts.push(Act::Send(C2S::MoveUser { user: u, channel: ch.id }));
+                                    }
+                                }
+                            }
+                            prev_same = Some(ch.id);
                             let p = ui.painter();
                             let col = if selected || un > 0 { th().strong } else { th().muted };
                             p.text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, if voice { ic::VOLUME } else { ic::HASH }, FontId::new(15.0, FontFamily::Name("icons".into())), if selected { th().text } else { th().faint });
@@ -774,19 +893,11 @@ impl App {
                                     self.view = View::Text(ch.id);
                                 }
                             }
-                            let resp = resp.on_hover_text(if voice { if my_voice == Some(ch.id) { "Open stage" } else { "Join voice" } } else { "" });
+                            let resp = if voice { resp.on_hover_text(if my_voice == Some(ch.id) { "Open stage" } else { "Join voice" }) } else { resp };
                             if is_host {
                                 resp.context_menu(|ui| {
                                     if ui.button("Edit channel & permissions").clicked() {
                                         acts.push(Act::EditChannel(ch.id));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Move up").clicked() {
-                                        acts.push(Act::Send(C2S::MoveChannel { id: ch.id, up: true }));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Move down").clicked() {
-                                        acts.push(Act::Send(C2S::MoveChannel { id: ch.id, up: false }));
                                         ui.close_menu();
                                     }
                                     ui.separator();
@@ -798,6 +909,9 @@ impl App {
                             }
                             for u in members {
                                 let (r, resp) = row(ui, false, 26.0);
+                                if can_move && resp.drag_started() {
+                                    self.drag_user = Some(u.id);
+                                }
                                 let p = ui.painter();
                                 draw_avatar(p, r.left_center() + Vec2::new(36.0, 0.0), 20.0, u.id, u.color, &u.name, speaking(u.id), None, th().panel);
                                 p.text(r.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, &u.name, FontId::proportional(13.0), if speaking(u.id) { th().strong } else { th().muted });
@@ -840,6 +954,75 @@ impl App {
         });
     }
 
+    pub(super) fn end_drags(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.drag_channel = None;
+            self.drag_user = None;
+        }
+        let label = self.drag_channel.map(|_| "Move channel").or(self.drag_user.map(|_| "Move to voice channel"));
+        if let (Some(l), Some(p)) = (label, ctx.pointer_hover_pos()) {
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag"))).text(p + Vec2::new(14.0, 4.0), Align2::LEFT_TOP, l, FontId::proportional(12.5), th().strong);
+        }
+    }
+
+    /// Height taken by the waiting-files tray, so the chat makes room for it.
+    fn pending_h(&self) -> f32 {
+        if self.pending.is_empty() { 0.0 } else { 118.0 }
+    }
+
+    /// Files dropped, pasted or attached wait here until you press Send.
+    fn pending_tray(&mut self, ui: &mut egui::Ui) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let mut remove = None;
+        egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                for (i, p) in self.pending.iter().enumerate() {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(96.0, 80.0), Sense::hover());
+                    ui.painter().rect_filled(r, 6.0, th().dock);
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let kind = if p.is_dir() { "folder" } else { crate::files::kind(&name) };
+                    let mut drawn = false;
+                    if kind == "image" {
+                        if let media::Media::Image { frames, size, .. } = self.media.get(&ctx, media::id_of(&p.to_string_lossy()), p, "image") {
+                            let s = Vec2::new(size[0] as f32, size[1] as f32);
+                            let k = (r.width() / s.x).max(r.height() / s.y);
+                            let uv_w = (r.width() / (s.x * k)).min(1.0);
+                            let uv_h = (r.height() / (s.y * k)).min(1.0);
+                            let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::new(uv_w, uv_h));
+                            ui.painter().add(egui::epaint::RectShape::filled(r, 6.0, Color32::WHITE).with_texture(frames[0].0.id(), uv));
+                            drawn = true;
+                        }
+                    }
+                    if !drawn {
+                        let g = match kind {
+                            "video" => ic::MONITOR,
+                            "folder" => ic::FILE,
+                            _ => ic::FILE,
+                        };
+                        ui.painter().text(r.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, g, FontId::new(24.0, FontFamily::Name("icons".into())), th().accent);
+                        let short: String = name.chars().take(14).collect();
+                        ui.painter().text(r.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, short, FontId::proportional(11.0), th().muted);
+                    }
+                    let x = Rect::from_center_size(r.right_top() + Vec2::new(-10.0, 10.0), Vec2::splat(18.0));
+                    let xr = ui.interact(x, egui::Id::new(("pend-x", i)), Sense::click());
+                    ui.painter().circle_filled(x.center(), 9.0, if xr.hovered() { RED } else { Color32::from_black_alpha(180) });
+                    ui.painter().text(x.center(), Align2::CENTER_CENTER, ic::X, FontId::new(11.0, FontFamily::Name("icons".into())), Color32::WHITE);
+                    if xr.on_hover_text(format!("Don't send {name}")).clicked() {
+                        remove = Some(i);
+                    }
+                }
+            });
+            ui.label(RichText::new(format!("{} ready — press Enter to send (add a message if you like) · Esc removes them", if self.pending.len() == 1 { "1 file".to_string() } else { format!("{} files", self.pending.len()) })).size(11.5).color(th().faint));
+        });
+        if let Some(i) = remove {
+            self.pending.remove(i);
+        }
+    }
+
     // ---------------- right member list ----------------
 
     fn member_list(&mut self, ctx: &egui::Context) {
@@ -854,7 +1037,7 @@ impl App {
         egui::SidePanel::right("members").exact_width(232.0).resizable(false).frame(egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).inner_margin(egui::Margin { left: 8, right: 8, top: 14, bottom: 8 })).show(ctx, |ui| {
             ui.add_space(2.0);
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
                 for (gtitle, grank) in [("Host", 3u8), ("Admins", 2), ("Moderators", 1), ("Online", 0)] {
                 let group: Vec<&UserInfo> = users.iter().filter(|u| u.rank() == grank).collect();
                 if group.is_empty() { continue; }
@@ -866,7 +1049,7 @@ impl App {
                     draw_avatar(p, r.left_center() + Vec2::new(22.0, 0.0), 32.0, u.id, u.color, &u.name, speaking, Some(presence_color(u.presence)), th().panel);
                     let name_pos = r.left_center() + Vec2::new(46.0, 0.0);
                     let sub = if u.stream.is_some() {
-                        "🔴 Streaming".to_string()
+                        "● Streaming".to_string()
                     } else if let Some(v) = u.voice {
                         format!("in {}", channels.iter().find(|c| c.id == v).map(|c| c.name.as_str()).unwrap_or("voice"))
                     } else {
@@ -878,7 +1061,7 @@ impl App {
                         p.text(name_pos, Align2::LEFT_CENTER, &u.name, FontId::proportional(14.0), name_col);
                     } else {
                         p.text(name_pos - Vec2::new(0.0, 8.0), Align2::LEFT_CENTER, &u.name, FontId::proportional(14.0), name_col);
-                        p.text(name_pos + Vec2::new(0.0, 9.0), Align2::LEFT_CENTER, &sub, FontId::proportional(11.5), th().faint);
+                        p.text(name_pos + Vec2::new(0.0, 9.0), Align2::LEFT_CENTER, &sub, FontId::proportional(11.5), if u.stream.is_some() { RED } else { th().faint });
                     }
                     if u.rank() >= 1 {
                         let gal = p.layout_no_wrap(u.name.clone(), FontId::proportional(14.0), name_col);
@@ -999,9 +1182,10 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
             // header
-            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 10, top: 9, bottom: 9 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.set_height(30.0);
+                ui.horizontal_centered(|ui| {
                     ui.label(icon(ic::HASH, 18.0).color(th().faint));
                     ui.label(semibold(&ch_name, 15.5).color(th().strong));
                     if !topic.is_empty() {
@@ -1044,7 +1228,7 @@ impl App {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().id_salt("results").max_height(200.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("results").max_height(200.0).show(ui, |ui| {
                         for m in list.iter().rev().take(100) {
                             let preview: String = if m.text.is_empty() { m.file.as_ref().map(|f| format!("📎 {}", f.name)).unwrap_or_default() } else { m.text.chars().take(140).collect() };
                             let r = ui.add(egui::Button::new(RichText::new(format!("{} · {}  —  {preview}", m.name, full_time(m.ts, self.s.clock24))).size(12.5).color(th().text)).frame(false));
@@ -1061,11 +1245,14 @@ impl App {
             }
 
             let composer_h = 64.0 + if self.reply_to.is_some() || self.editing.is_some() { 30.0 } else { 0.0 } + self.chat_input.matches('\n').count().min(6) as f32 * 19.0;
-            let mut sa = egui::ScrollArea::vertical().max_height(ui.available_height() - composer_h).auto_shrink([false, false]).stick_to_bottom(self.jump_to.is_none());
+            let mut sa = egui::ScrollArea::vertical().drag_to_scroll(false).max_height(ui.available_height() - composer_h - self.pending_h()).auto_shrink([false, false]).stick_to_bottom(self.jump_to.is_none());
             if self.jump_to.is_some() {
                 sa = sa.animated(true);
             }
-            sa.show(ui, |ui| {
+            if std::mem::take(&mut self.scroll_bottom) {
+                sa = sa.vertical_scroll_offset(f32::MAX);
+            }
+            let out = sa.show(ui, |ui| {
                 ui.add_space(16.0);
                 if msgs.len() < 300 {
                     ui.horizontal(|ui| {
@@ -1276,6 +1463,18 @@ impl App {
                 }
                 ui.add_space(14.0);
             });
+            let at_bottom = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - 40.0;
+            if at_bottom || self.seen_count > msgs.len() {
+                self.seen_count = msgs.len();
+            }
+            if !at_bottom {
+                let unseen = msgs.len().saturating_sub(self.seen_count);
+                let label = if unseen > 0 { format!("{unseen} new message{}  ↓", if unseen == 1 { "" } else { "s" }) } else { "Jump to latest  ↓".to_string() };
+                let r = Rect::from_center_size(egui::pos2(out.inner_rect.center().x, out.inner_rect.bottom() - 26.0), Vec2::new(200.0, 30.0));
+                if ui.put(r, egui::Button::new(semibold(label, 13.0).color(Color32::WHITE)).fill(if unseen > 0 { RED.gamma_multiply(0.9) } else { th().accent }).corner_radius(15.0)).clicked() {
+                    self.scroll_bottom = true;
+                }
+            }
 
             if can_send {
                 self.composer(ui, cid, &ch_name, &msgs, my_id, &typing, acts);
@@ -1392,13 +1591,13 @@ impl App {
                 });
             }
             let mut send_now = false;
-            ui.set_max_width(980.0);
+            self.pending_tray(ui);
             egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }).show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if icon_btn(ui, ic::PAPERCLIP, th().muted, "Send files or a folder (or drag them in, or Ctrl+V)").clicked() {
                         acts.push(Act::Attach(cid));
                     }
-                    let edit_w = (ui.available_width() - 86.0).min(860.0);
+                    let edit_w = ui.available_width() - 86.0;
                     let id = egui::Id::new("composer");
                     let (r, enter) = chat::composer_edit(ui, id, &mut self.chat_input, &format!("Message #{ch_name}"), edit_w);
                     if self.focus_composer {
@@ -1411,6 +1610,7 @@ impl App {
                         acts.push(Act::Send(C2S::Typing { channel: cid }));
                     }
                     if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.pending.clear();
                         self.reply_to = None;
                         if self.editing.take().is_some() {
                             self.chat_input.clear();
@@ -1439,6 +1639,9 @@ impl App {
                 });
             });
             if send_now {
+                for p in std::mem::take(&mut self.pending) {
+                    self.share_path(cid, p);
+                }
                 let t = emoji::replace_shortcodes(std::mem::take(&mut self.chat_input).trim());
                 if !t.is_empty() {
                     match self.editing.take() {
@@ -1526,7 +1729,7 @@ impl App {
                 let list: Vec<&'static emoji::Def> = if self.emoji_query.trim().is_empty() { emoji::in_category(self.emoji_cat).collect() } else { emoji::search(&self.emoji_query) };
                 let per_row = 9usize;
                 let rows = list.len().div_ceil(per_row);
-                egui::ScrollArea::vertical().id_salt(("emoji-grid", self.emoji_cat)).max_height(300.0).auto_shrink([false, false]).show_rows(ui, 38.0, rows, |ui, range| {
+                egui::ScrollArea::vertical().drag_to_scroll(false).id_salt(("emoji-grid", self.emoji_cat)).max_height(300.0).auto_shrink([false, false]).show_rows(ui, 38.0, rows, |ui, range| {
                     for row_i in range {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(1.0, 1.0);
@@ -1611,7 +1814,7 @@ impl App {
             if let Some(e) = error {
                 ui.label(RichText::new(e).color(th().muted));
             }
-            egui::ScrollArea::vertical().id_salt("gif-grid").max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("gif-grid").max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     for g in results {
@@ -1653,7 +1856,7 @@ impl App {
                 let _ = std::process::Command::new("explorer").arg(&dir).spawn();
             }
         });
-        egui::ScrollArea::vertical().id_salt("gif-lib").max_height(320.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("gif-lib").max_height(320.0).show(ui, |ui| {
             if gifs.is_empty() {
                 ui.label(RichText::new("Your GIF library is empty. Add GIFs you like and they're one click away.").color(th().muted));
             }
@@ -1703,7 +1906,7 @@ impl App {
                 media::Media::Image { frames, size, start, total_ms } => {
                     let tex = media::frame_of(frames, *start, *total_ms, &ctx);
                     let (w, h) = (size[0] as f32, size[1] as f32);
-                    let k = (max_w / w).min(380.0 / h).min(1.0);
+                    let k = (max_w.min(420.0) / w).min(300.0 / h).min(1.0);
                     let resp = ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(w * k, h * k)).corner_radius(8.0).sense(Sense::click()));
                     if resp.on_hover_text(format!("{} · {}×{} · click to view full size", f.name, size[0], size[1])).clicked() {
                         self.viewer = Some((f.id, path.clone(), f.name.clone()));
@@ -1720,21 +1923,24 @@ impl App {
                 _ => {}
             }
         }
-        egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
-            ui.set_max_width(max_w);
-            // video thumbnail
-            if kind == "video" {
+        egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+            ui.set_max_width(max_w.min(440.0));
+            // video: plays right here; ⛶ opens the big player
+            if kind == "video" && self.player.as_ref().map(|p| p.inline == Some(f.id)).unwrap_or(false) {
+                self.inline_player(ui, max_w.min(420.0));
+                ui.add_space(4.0);
+            } else if kind == "video" {
                 if let Some(b64) = &f.preview {
                     if let Some(tex) = self.media.thumb(&ctx, f.id, b64) {
                         let s = tex.size_vec2();
-                        let k = (max_w - 24.0) / s.x;
-                        let resp = ui.add(egui::Image::new(&tex).fit_to_exact_size(s * k.min(1.2)).corner_radius(6.0).sense(Sense::click()));
+                        let k = (max_w.min(420.0) / s.x).min(236.0 / s.y);
+                        let resp = ui.add(egui::Image::new(&tex).fit_to_exact_size(s * k).corner_radius(6.0).sense(Sense::click()));
                         let c = resp.rect.center();
                         ui.painter().circle_filled(c, 26.0, Color32::from_black_alpha(170));
                         ui.painter().text(c + Vec2::new(2.0, 0.0), Align2::CENTER_CENTER, "▶", FontId::proportional(24.0), Color32::WHITE);
                         if resp.on_hover_text(if ready.is_some() { "Play" } else { "Play (downloads first)" }).clicked() {
                             match &ready {
-                                Some(p) => self.play_file(&ctx, p.clone(), f.name.clone()),
+                                Some(p) => self.play_inline(&ctx, p.clone(), f.name.clone(), f.id),
                                 None if f.hosted => acts.push(Act::Fetch(f.clone())),
                                 None => {}
                             }
@@ -1749,7 +1955,7 @@ impl App {
                     "image" => ic::EYE,
                     _ => ic::FILE,
                 };
-                ui.label(icon(glyph, 26.0).color(th().accent));
+                ui.label(icon(glyph, 20.0).color(th().accent));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(semibold(&f.name, 14.0).color(Color32::from_rgb(0x93, 0xc5, 0xfd)));
@@ -1763,7 +1969,7 @@ impl App {
                     media::Media::Text(s, cut) => {
                         egui::Frame::new().fill(th().dock).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            egui::ScrollArea::vertical().id_salt(("txt", f.id)).max_height(220.0).show(ui, |ui| {
+                            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt(("txt", f.id)).max_height(220.0).show(ui, |ui| {
                                 ui.label(RichText::new(s.as_str()).monospace().size(12.0).color(th().text));
                                 if *cut {
                                     ui.label(RichText::new("… (preview truncated)").small().color(th().faint));
@@ -1802,18 +2008,18 @@ impl App {
                 Some(_) => {
                     if let Some(p) = &ready {
                         ui.horizontal(|ui| {
-                            if ui.button(RichText::new(format!("{}  Save as…", ic::DOWNLOAD)).family(FontFamily::Name("icons".into())).size(13.0)).clicked() {
+                            if ui.small_button("Save as…").clicked() {
                                 if let Some(dst) = rfd::FileDialog::new().set_file_name(&f.name).save_file() {
                                     let _ = std::fs::copy(p, dst);
                                 }
                             }
-                            if kind == "video" && ui.button("▶ Play").clicked() {
-                                self.play_file(&ctx, p.clone(), f.name.clone());
+                            if kind == "video" && ui.small_button("▶ Play").clicked() {
+                                self.play_inline(&ctx, p.clone(), f.name.clone(), f.id);
                             }
-                            if ui.button("Open").clicked() {
+                            if ui.small_button("Open").clicked() {
                                 media::open_with_default(p);
                             }
-                            if ui.button("Show in folder").clicked() {
+                            if ui.small_button("Show in folder").clicked() {
                                 let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
                             }
                         });
@@ -2131,6 +2337,10 @@ impl App {
         });
         if let Some((sid, rect)) = control_rect {
             self.control_input(ctx, sid, rect);
+        } else {
+            release_clip();
+        }
+        if control_rect.is_some() {
         } else if self.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -2185,13 +2395,14 @@ impl App {
                 egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => stop = true,
                 egui::Event::Key { key, pressed, modifiers, .. } => {
                     let vk = crate::remote::vk_of(*key);
-                    // printable keys arrive as Text unless a shortcut modifier is held
-                    let printable = vk != 0 && ((0x30..=0x5A).contains(&vk) || (0xBA..=0xDE).contains(&vk) || vk == 0x20);
-                    if vk != 0 && (!printable || modifiers.ctrl || modifiers.alt) {
+                    // real key presses (scan codes) so games see WASD etc.
+                    let _ = modifiers;
+                    if vk != 0 {
                         out.push(InputEv::Key { vk, down: *pressed });
                     }
                 }
-                egui::Event::Text(t) if !mods.ctrl && !mods.alt => out.push(InputEv::Text(t.clone())),
+                // characters without a key of their own (ç, ğ, emoji…) go as text
+                egui::Event::Text(t) if !mods.ctrl && !mods.alt && !t.is_ascii() => out.push(InputEv::Text(t.clone())),
                 egui::Event::Copy => out.extend([InputEv::Key { vk: 0x43, down: true }, InputEv::Key { vk: 0x43, down: false }]),
                 egui::Event::Cut => out.extend([InputEv::Key { vk: 0x58, down: true }, InputEv::Key { vk: 0x58, down: false }]),
                 egui::Event::Paste(t) => out.push(InputEv::Text(t.clone())),
@@ -2203,7 +2414,24 @@ impl App {
         for ev in out {
             c.send_input(sid, ev);
         }
+        // keep the mouse inside the stream while controlling
+        let (ppp, origin, focused) = ctx.input(|i| (i.pixels_per_point, i.viewport().inner_rect.map(|r| r.min).unwrap_or_default(), i.viewport().focused.unwrap_or(true)));
+        if focused && !stop {
+            let r = windows_sys::Win32::Foundation::RECT {
+                left: ((origin.x + img.left()) * ppp) as i32 + 1,
+                top: ((origin.y + img.top()) * ppp) as i32 + 1,
+                right: ((origin.x + img.right()) * ppp) as i32 - 1,
+                bottom: ((origin.y + img.bottom()) * ppp) as i32 - 1,
+            };
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor(&r);
+            }
+            CLIPPED.store(true, Ordering::SeqCst);
+        } else {
+            release_clip();
+        }
         if stop {
+            release_clip();
             for vk in [0x11u16, 0x10, 0x12] {
                 c.send_input(sid, InputEv::Key { vk, down: false });
             }
@@ -2216,11 +2444,13 @@ impl App {
     /// Picture-in-picture: a watched stream floats over chat; drag it anywhere, click to open the stage.
     fn mini_player(&mut self, ctx: &egui::Context) {
         let Some(c) = self.client.as_ref() else { return };
-        let Some((id, tex)) = self.textures.iter().map(|(k, v)| (*k, v.0.clone())).find(|(k, _)| c.is_watching(*k) && !self.popped.contains(k)) else { return };
+        let me = c.my_id();
+        let Some((id, tex)) = self.textures.iter().map(|(k, v)| (*k, v.0.clone())).find(|(k, _)| *k != me && c.is_watching(*k) && !self.popped.contains(k)) else { return };
         let (name, voice) = c.session.lock().users.get(&id).map(|u| (u.name.clone(), u.voice)).unwrap_or_default();
         let screen = ctx.screen_rect();
         let right = if self.s.show_members { 232.0 } else { 0.0 };
-        let size = Vec2::new(400.0, 225.0);
+        let pw = self.s.pip_size.clamp(240.0, 960.0);
+        let size = Vec2::new(pw, pw * 9.0 / 16.0);
         let default = egui::pos2(screen.right() - right - size.x - 24.0, screen.bottom() - size.y - 90.0);
         let area = egui::Area::new(egui::Id::new("pip")).default_pos(self.s.pip_pos.map(|p| egui::pos2(p.0, p.1)).unwrap_or(default)).movable(true).constrain(true).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::new().fill(Color32::BLACK).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
@@ -2230,7 +2460,26 @@ impl App {
                 ui.painter().image(tex.id(), Rect::from_center_size(r.center(), ts * scale), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 if ui.rect_contains_pointer(r) {
                     ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(r.width(), 30.0)), egui::CornerRadius { nw: 10, ne: 10, ..Default::default() }, Color32::from_black_alpha(150));
-                    ui.painter().text(r.left_top() + Vec2::new(10.0, 15.0), Align2::LEFT_CENTER, format!("● {name}  ·  drag to move, click to open"), FontId::new(12.0, FontFamily::Name("semibold".into())), Color32::WHITE);
+                    ui.painter().text(r.left_top() + Vec2::new(10.0, 15.0), Align2::LEFT_CENTER, format!("● {name}"), FontId::new(12.0, FontFamily::Name("semibold".into())), Color32::WHITE);
+                    // pop out into its own always-on-top window (stays over games and other apps)
+                    let po = Rect::from_center_size(r.right_top() + Vec2::new(-44.0, 15.0), Vec2::splat(22.0));
+                    let por = ui.interact(po, egui::Id::new("pip-pop"), Sense::click());
+                    ui.painter().text(po.center(), Align2::CENTER_CENTER, ic::COPY, FontId::new(14.0, FontFamily::Name("icons".into())), if por.hovered() { th().accent } else { Color32::WHITE });
+                    if por.on_hover_text("Pop out — stays on top of other apps").clicked() {
+                        self.popped.insert(id);
+                        return;
+                    }
+                    // resize handle
+                    let rh = Rect::from_min_size(r.right_bottom() - Vec2::splat(18.0), Vec2::splat(18.0));
+                    let rr = ui.interact(rh, egui::Id::new("pip-resize"), Sense::drag());
+                    ui.painter().line_segment([rh.right_top() + Vec2::new(-3.0, 4.0), rh.left_bottom() + Vec2::new(4.0, -3.0)], Stroke::new(1.5_f32, Color32::WHITE));
+                    ui.painter().line_segment([rh.right_top() + Vec2::new(-3.0, 10.0), rh.left_bottom() + Vec2::new(10.0, -3.0)], Stroke::new(1.5_f32, Color32::WHITE));
+                    if rr.hovered() || rr.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                    }
+                    if rr.dragged() {
+                        self.s.pip_size = (self.s.pip_size + rr.drag_delta().x).clamp(240.0, 960.0);
+                    }
                     let x = Rect::from_center_size(r.right_top() + Vec2::new(-16.0, 15.0), Vec2::splat(22.0));
                     let xr = ui.interact(x, egui::Id::new("pip-close"), Sense::click());
                     ui.painter().text(x.center(), Align2::CENTER_CENTER, ic::X, FontId::new(14.0, FontFamily::Name("icons".into())), if xr.hovered() { RED } else { Color32::WHITE });
@@ -2278,6 +2527,16 @@ impl App {
             }
         } else if open {
             self.new_channel = Some((name, voice));
+        }
+    }
+}
+static CLIPPED: AtomicBool = AtomicBool::new(false);
+
+/// Let the mouse leave the stream again.
+pub fn release_clip() {
+    if CLIPPED.swap(false, Ordering::SeqCst) {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor(std::ptr::null());
         }
     }
 }

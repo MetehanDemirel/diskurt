@@ -25,6 +25,10 @@ pub struct Profile {
     pub about: String,
     pub presence: u8,
     pub dm_port: u16,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub banner: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -196,7 +200,7 @@ impl PeerService {
         {
             let mut cs = self.contacts.lock();
             let c = cs.entry(u.uid.clone()).or_default();
-            let prof = Profile { uid: u.uid.clone(), name: u.name.clone(), color: u.color, status: u.status.clone(), about: u.about.clone(), presence: u.presence, dm_port: if u.dm_port != 0 { u.dm_port } else { c.profile.dm_port } };
+            let prof = Profile { uid: u.uid.clone(), name: u.name.clone(), color: u.color, status: u.status.clone(), about: u.about.clone(), presence: u.presence, dm_port: if u.dm_port != 0 { u.dm_port } else { c.profile.dm_port }, avatar: u.avatar.clone(), banner: u.banner.clone() };
             if c.profile != prof || (!u.ip.is_empty() && c.ip != u.ip) || !c.online || (!server.is_empty() && !c.servers.iter().any(|s| s == server)) {
                 changed = true;
             }

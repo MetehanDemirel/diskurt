@@ -27,6 +27,9 @@ pub struct Beacon {
     pub users: u16,
     pub password: bool,
     pub names: Vec<String>,
+    /// (name, what they're doing): "in voice · Lounge", "streaming in Gaming"
+    #[serde(default)]
+    pub activity: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -121,7 +124,7 @@ impl Browser {
         std::thread::Builder::new()
             .name("disc-browse".into())
             .spawn(move || {
-                let mut buf = [0u8; 2048];
+                let mut buf = vec![0u8; 16 * 1024];
                 while !st.load(Ordering::SeqCst) {
                     let Ok((n, src)) = sock.recv_from(&mut buf) else { continue };
                     let Ok(b) = serde_json::from_slice::<Beacon>(&buf[..n]) else { continue };
@@ -156,6 +159,8 @@ impl Browser {
     }
 }
 
-pub fn make_beacon(instance: u64, host: String, name: String, port: u16, password: bool, names: Vec<String>) -> Beacon {
-    Beacon { magic: MAGIC.into(), version: crate::proto::VERSION, instance, host, name, port, users: names.len() as u16, password, names }
+pub fn make_beacon(instance: u64, host: String, name: String, port: u16, password: bool, activity: Vec<(String, String)>) -> Beacon {
+    let names: Vec<String> = activity.iter().map(|a| a.0.clone()).collect();
+    let activity = activity.into_iter().filter(|a| !a.1.is_empty()).take(12).collect();
+    Beacon { magic: MAGIC.into(), version: crate::proto::VERSION, instance, host, name, port, users: names.len() as u16, password, names, activity }
 }

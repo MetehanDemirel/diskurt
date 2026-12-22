@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// JSON control message.
 pub const K_CTRL: u8 = 0;
@@ -98,6 +98,12 @@ pub struct UserInfo {
     /// custom role ids
     #[serde(default)]
     pub roles: Vec<u32>,
+    /// profile picture (square PNG/JPEG, base64)
+    #[serde(default)]
+    pub avatar: Option<String>,
+    /// profile banner (3:1 JPEG, base64)
+    #[serde(default)]
+    pub banner: Option<String>,
 }
 
 pub const ROLE_MOD: u8 = 1;
@@ -251,7 +257,7 @@ pub enum C2S {
     React { id: u64, emoji: String },
     Pin { id: u64, on: bool },
     Typing { channel: u32 },
-    Profile { name: String, color: u32, status: String, about: String, #[serde(default)] presence: u8 },
+    Profile { name: String, color: u32, status: String, about: String, #[serde(default)] presence: u8, #[serde(default)] avatar: Option<String>, #[serde(default)] banner: Option<String> },
     SetRole { user: u16, role: u8 },
     State { muted: bool, deafened: bool },
     JoinVoice(Option<u32>),
@@ -259,6 +265,10 @@ pub enum C2S {
     DeleteChannel(u32),
     EditChannel { id: u32, name: String, topic: String, overwrites: Vec<Overwrite> },
     MoveChannel { id: u32, up: bool },
+    /// drag & drop: put `id` right after `after` (None = first of its kind)
+    PlaceChannel { id: u32, after: Option<u32> },
+    /// moderators drag people between voice channels
+    MoveUser { user: u16, channel: u32 },
     EditServer { name: String, icon: Option<String>, quota: u64 },
     SaveRole(Role),
     DeleteRole(u32),
@@ -322,6 +332,8 @@ pub enum S2C {
     ProbeResult { kbps: u32 },
     FetchDone { id: u64, ok: bool },
     Notice(String),
+    /// someone started/stopped watching my stream
+    Viewer { user: u16, on: bool },
     /// someone asks to control your screen
     ControlRequest { from: u16 },
     /// who controls `streamer`'s screen now (None = nobody)

@@ -112,6 +112,10 @@ pub struct Settings {
     pub link_previews: bool,
     /// stop decoding your own stream preview while diskurt isn't focused
     pub pause_own_preview: bool,
+    pub camera: String,
+    pub pip_size: f32,
+    pub avatar: Option<String>,
+    pub banner: Option<String>,
 }
 
 impl Default for Settings {
@@ -210,6 +214,10 @@ impl Default for Settings {
             klipy_key: String::new(),
             link_previews: true,
             pause_own_preview: true,
+            camera: String::new(),
+            pip_size: 400.0,
+            avatar: None,
+            banner: None,
         }
     }
 }

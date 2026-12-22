@@ -120,7 +120,9 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
     let fps = s.fps.clamp(1, 240).to_string();
     let dm = if s.draw_mouse { "1" } else { "0" };
     let hw_in = s.capture == "ddagrab";
-    if hw_in {
+    if s.capture == "camera" {
+        push(&mut a, &["-f", "dshow", "-rtbufsize", "64M", "-framerate", &fps.clone(), "-i", &format!("video={}", s.camera)]);
+    } else if hw_in {
         push(&mut a, &["-f", "lavfi", "-i", &format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}", s.monitor, fps, dm)]);
     } else {
         push(&mut a, &["-f", "gdigrab", "-framerate", &fps, "-draw_mouse", dm, "-i", "desktop"]);
@@ -155,7 +157,8 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
     push(&mut a, &["-c:v", &s.encoder]);
     match fam {
         "nvenc" => {
-            push(&mut a, &["-preset", &s.preset, "-tune", "ull", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1"]);
+            // ll + spatial AQ + quarter-res multipass: much sharper text and edges at the same bitrate
+            push(&mut a, &["-preset", &s.preset, "-tune", "ll", "-zerolatency", "1", "-delay", "0", "-rc-lookahead", "0", "-forced-idr", "1", "-spatial-aq", "1", "-aq-strength", "8", "-multipass", "qres"]);
             match s.rate_control.as_str() {
                 "cq" => push(&mut a, &["-rc", "vbr", "-cq", &s.cq.to_string(), "-b:v", "0", "-maxrate", &br, "-bufsize", &buf]),
                 "vbr" => push(&mut a, &["-rc", "vbr", "-b:v", &br, "-maxrate", &br, "-bufsize", &buf]),
@@ -563,6 +566,16 @@ pub fn list_monitors() -> Vec<(u32, String)> {
         }
     }
     v
+}
+
+/// Webcams ffmpeg can open (DirectShow video devices).
+pub fn list_cameras(s: &Settings) -> Vec<String> {
+    let Ok(out) = Command::new(ffmpeg_path(s)).args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).creation_flags(CREATE_NO_WINDOW).output() else { return Vec::new() };
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .filter(|l| l.contains("(video)"))
+        .filter_map(|l| l.split('"').nth(1).map(|n| n.to_string()))
+        .collect()
 }
 
 /// Small JPEG thumbnail of a video (1 s in), base64-encoded, for chat previews.

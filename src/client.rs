@@ -319,6 +319,15 @@ impl Client {
                                 }
                                 S2C::Server(info) => ss.server = info,
                                 S2C::Notice(n) => ss.notices.push(n),
+                                S2C::Viewer { user, on } => {
+                                    let name = ss.users.get(&user).map(|u| u.name.clone()).unwrap_or_default();
+                                    if ss.sfx_voice {
+                                        audio_sh.play(if on { Sfx::Join } else { Sfx::Leave });
+                                    }
+                                    if on {
+                                        ss.notices.push(format!("{name} is watching your stream"));
+                                    }
+                                }
                                 S2C::ControlRequest { from } => {
                                     if !ss.control_requests.contains(&from) {
                                         ss.control_requests.push(from);
@@ -632,7 +641,7 @@ impl Client {
     }
 
     pub fn set_profile(&self, s: &Settings) {
-        self.send(C2S::Profile { name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence });
+        self.send(C2S::Profile { name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence, avatar: s.avatar.clone(), banner: s.banner.clone() });
     }
 
     /// Share a file: up to 100 MB goes through the host so everyone sees it automatically;
