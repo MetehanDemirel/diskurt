@@ -710,6 +710,7 @@ impl App {
                         if open {
                             if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-440.0, -460.0)) {
                                 self.dm_input.push_str(&e);
+                                chat::cursor_to_end(ui.ctx(), egui::Id::new("dm-composer"), &self.dm_input);
                             }
                         }
                     });

@@ -93,6 +93,8 @@ pub struct Shared {
     pub log: Mutex<Vec<String>>,
     /// problems the user should see (shown as toasts by the UI)
     pub notices: Mutex<Vec<String>>,
+    /// apps found replaying the streamer's voice (left out of stream sound; the UI remembers them)
+    pub leaks: Mutex<Vec<String>>,
     peers: Mutex<HashMap<(u16, u8), Peer>>,
 }
 
@@ -138,7 +140,7 @@ impl Shared {
         }
     }
 
-    fn log(&self, s: String) {
+    pub fn log(&self, s: String) {
         let mut l = self.log.lock();
         l.push(s);
         if l.len() > 200 {
@@ -399,6 +401,7 @@ impl Engine {
             speaking: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             notices: Mutex::new(Vec::new()),
+            leaks: Mutex::new(Vec::new()),
             peers: Mutex::new(HashMap::new()),
         });
         let stop = Arc::new(AtomicBool::new(false));
@@ -456,7 +459,10 @@ impl Engine {
     /// Capture system audio for screen share: everything the PC plays except diskurt itself.
     /// Full-system capture would also grab the voice chat diskurt plays, so viewers would hear
     /// everyone twice (the "echo"); it's only used when `allow_full` is set.
-    pub fn start_loopback(&mut self, kbps: u32, allow_full: bool, duck: bool) {
+    /// Capture sound for screen share. Preferred: the apps playing sound, each captured on its own
+    /// and mixed (voice apps and audio routers are left out, so voice never reaches viewers — see
+    /// appaudio.rs). Fallbacks: everything except diskurt, then (if `allow_full`) all PC sound.
+    pub fn start_loopback(&mut self, kbps: u32, source: crate::appaudio::Source, allow_full: bool) {
         self.stop_loopback();
         let stop = Arc::new(AtomicBool::new(false));
         self.loopback_stop = Some(stop.clone());
@@ -465,53 +471,60 @@ impl Engine {
             .name("audio-loop".into())
             .spawn(move || {
                 let (tx, rx) = bounded::<Vec<f32>>(64);
-                // preferred: everything except diskurt itself, so viewers don't hear the voice chat twice
-                let (res_tx, res_rx) = bounded::<Result<(), String>>(2);
-                {
-                    let (stop, tx, ok_tx) = (stop.clone(), tx.clone(), res_tx.clone());
-                    std::thread::Builder::new()
-                        .name("audio-procloop".into())
-                        .spawn(move || {
-                            let r = crate::loopback::capture_excluding_self(
-                                stop,
-                                move || {
-                                    let _ = ok_tx.try_send(Ok(()));
-                                },
-                                |d| {
-                                    let _ = tx.try_send(d.to_vec());
-                                },
-                            );
-                            if let Err(e) = r {
-                                let _ = res_tx.try_send(Err(e.to_string()));
-                            }
-                        })
-                        .unwrap();
-                }
                 let mut _keep: Option<cpal::Stream> = None;
-                // activation can take a moment; wait for a real answer
-                let res = res_rx.recv_timeout(Duration::from_secs(6)).unwrap_or_else(|_| Err("timed out".into()));
-                let rate = match res {
-                    Ok(()) => {
-                        sh.log("stream audio: capturing system sound without diskurt (process loopback)".into());
-                        crate::loopback::RATE
+                let rate = if crate::appaudio::sessions().is_ok() {
+                    sh.log("stream audio: capturing apps (voice apps and audio routers left out)".into());
+                    let (stop, tx, sh2) = (stop.clone(), tx.clone(), sh.clone());
+                    std::thread::Builder::new().name("audio-apps".into()).spawn(move || crate::appaudio::run(source, Some(sh2), stop, tx)).unwrap();
+                    crate::loopback::RATE
+                } else {
+                    // couldn't list apps: everything except diskurt itself
+                    let (res_tx, res_rx) = bounded::<Result<(), String>>(2);
+                    {
+                        let (stop, tx, ok_tx) = (stop.clone(), tx.clone(), res_tx.clone());
+                        std::thread::Builder::new()
+                            .name("audio-procloop".into())
+                            .spawn(move || {
+                                let r = crate::loopback::capture_excluding_self(
+                                    stop,
+                                    move || {
+                                        let _ = ok_tx.try_send(Ok(()));
+                                    },
+                                    |d| {
+                                        let _ = tx.try_send(d.to_vec());
+                                    },
+                                );
+                                if let Err(e) = r {
+                                    let _ = res_tx.try_send(Err(e.to_string()));
+                                }
+                            })
+                            .unwrap();
                     }
-                    Err(e) if !allow_full => {
-                        sh.log(format!("stream audio: process loopback unavailable ({e}); not sharing sound"));
-                        sh.notices.lock().push(format!("Couldn't share your PC's sound without also sending the voice chat ({e}), so stream sound is off. Windows 10 2004 or newer is needed."));
-                        stop.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                    Err(e) => {
-                        sh.log(format!("stream audio: process loopback unavailable ({e}), using full system loopback"));
-                        sh.notices.lock().push("Sharing all PC sound, voice chat included — viewers may hear an echo.".into());
-                        match fallback_loopback(tx, sh.clone()) {
-                            Ok((s, r)) => {
-                                _keep = Some(s);
-                                r
-                            }
-                            Err(e) => {
-                                sh.log(format!("loopback: {e}"));
-                                return;
+                    // activation can take a moment; wait for a real answer
+                    let res = res_rx.recv_timeout(Duration::from_secs(6)).unwrap_or_else(|_| Err("timed out".into()));
+                    match res {
+                        Ok(()) => {
+                            sh.log("stream audio: capturing system sound without diskurt (process loopback)".into());
+                            crate::loopback::RATE
+                        }
+                        Err(e) if !allow_full => {
+                            sh.log(format!("stream audio: process loopback unavailable ({e}); not sharing sound"));
+                            sh.notices.lock().push(format!("Couldn't share your PC's sound without also sending the voice chat ({e}), so stream sound is off. Windows 10 2004 or newer is needed."));
+                            stop.store(true, Ordering::SeqCst);
+                            return;
+                        }
+                        Err(e) => {
+                            sh.log(format!("stream audio: process loopback unavailable ({e}), using full system loopback"));
+                            sh.notices.lock().push("Sharing all PC sound, voice chat included — viewers may hear an echo.".into());
+                            match fallback_loopback(tx, sh.clone()) {
+                                Ok((s, r)) => {
+                                    _keep = Some(s);
+                                    r
+                                }
+                                Err(e) => {
+                                    sh.log(format!("loopback: {e}"));
+                                    return;
+                                }
                             }
                         }
                     }
@@ -525,34 +538,11 @@ impl Engine {
                 let mut frame = Vec::new();
                 let mut out = [0u8; 4000];
                 let mut seq = 0u32;
-                // echo guard: if the streamer's own voice reaches the PC's output (mic monitoring,
-                // sidetone, "listen to this device", another voice app), viewers would hear them
-                // twice. Turn the shared sound down while they talk, like Discord's attenuation.
-                let mut gain = 1.0f32;
-                let mut talk_until = Instant::now();
                 while !stop.load(Ordering::SeqCst) {
                     let Ok(chunk) = rx.recv_timeout(Duration::from_millis(100)) else { continue };
                     rs.push(&chunk);
                     while rs.frames() >= 960 {
                         rs.pull(960, &mut frame);
-                        if duck {
-                            let now = Instant::now();
-                            // also while muted: a monitored mic would otherwise leak through the stream
-                            // a little below the voice gate so quiet words count too
-                            let thr = sh.cfg.read().threshold_db.max(-60.0) - 6.0;
-                            if sh.transmitting.load(Ordering::Relaxed) || sh.mic_db() > thr {
-                                talk_until = now + Duration::from_millis(450);
-                            }
-                            // fully off while you talk: whatever replays your mic on this PC
-                            // (sidetone, "listen to this device", Sonar / G HUB) can't reach viewers
-                            let target = if now < talk_until { 0.0 } else { 1.0 };
-                            // ~20 ms down, ~400 ms back up, smoothed per sample
-                            let k = if target < gain { 1.0 / 960.0 } else { 1.0 / 19_200.0 };
-                            for f in frame.chunks_mut(2) {
-                                gain += (target - gain) * k * 4.0;
-                                f.iter_mut().for_each(|x| *x *= gain);
-                            }
-                        }
                         if let Ok(n) = enc.encode_float(&frame, &mut out) {
                             send_audio(&udp, U_STREAM_AUDIO, id, token, seq, &out[..n]);
                             seq = seq.wrapping_add(1);

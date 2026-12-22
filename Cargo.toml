@@ -1,6 +1,6 @@
 [package]
 name = "diskurt"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2021"
 description = "diskurt - voice, screen share and chat over Radmin VPN"
 license = "AGPL-3.0-or-later"

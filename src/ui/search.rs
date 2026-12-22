@@ -198,6 +198,7 @@ impl App {
                                     q.truncate(cut);
                                     q.push_str(ins);
                                     ui.memory_mut(|m| m.request_focus(id));
+                                    chat::cursor_to_end(ui.ctx(), id, &q);
                                 }
                                 None => run = true,
                             }

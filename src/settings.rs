@@ -108,8 +108,10 @@ pub struct Settings {
     /// fall back to whole-system sound capture (includes the voice chat → echo) when per-app
     /// capture isn't available
     pub full_loopback: bool,
-    /// turn shared PC sound down while I talk, so my voice never reaches viewers twice
-    pub duck_stream_audio: bool,
+    /// stream sound: "all" (every app except voice apps / routers) or "app:<exe>"
+    pub stream_audio_source: String,
+    /// apps left out of stream sound (found replaying the streamer's voice, or removed by hand)
+    pub stream_audio_exclude: Vec<String>,
     pub stream_audio_kbps: u32,
 
     // ---- developer ----
@@ -173,7 +175,7 @@ pub struct ThemeTokens {
 }
 
 /// Bumped when a migration in `Settings::load` should run once on existing installs.
-pub const SETTINGS_REV: u32 = 2;
+pub const SETTINGS_REV: u32 = 3;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -261,7 +263,8 @@ impl Default for Settings {
             draw_mouse: true,
             share_audio: false,
             full_loopback: false,
-            duck_stream_audio: true,
+            stream_audio_source: "all".into(),
+            stream_audio_exclude: Vec::new(),
             stream_audio_kbps: 128,
 
             ffmpeg_path: String::new(),

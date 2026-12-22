@@ -481,6 +481,15 @@ pub fn code_file(ui: &mut egui::Ui, id: u64, name: &str, size: u64, body: &str, 
     act
 }
 
+/// Put a text box's cursor after its last character (after an autocomplete / emoji insert).
+pub fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        st.store(ctx, id);
+    }
+}
+
 /// Multiline composer. Enter sends (returned as true), Shift+Enter adds a line.
 /// Emoji are drawn in colour over the (invisible) font glyphs.
 pub fn composer_edit(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &str, width: f32) -> (egui::Response, bool) {

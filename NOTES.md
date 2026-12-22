@@ -18,6 +18,10 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 | `src/preview.rs`, `src/gifs.rs`, `src/net.rs` | Link unfurl (OpenGraph, Fluxer rules), KLIPY GIF search, HTTP (ureq + native-tls). |
 | `src/player.rs` | In-app video player (ffmpeg → RGBA frames + f32 audio via cpal). |
 | `src/ui.rs` | App state, theme engine (presets, gradients, background picture, custom palettes), shared widgets (`menu_item`, `toggle_row`, `segment`), settings pages, tray, hotkeys, update loop. |
+| `src/appaudio.rs` | Stream sound, Discord-style: every app playing sound captured on its own (process loopback, include mode) and mixed; voice apps and audio routers (Sonar, Voicemeeter, Discord…) are skipped, an app that's only loud while you talk is dropped (leak detector). `--selftest-apps`, `--selftest-mix` diagnose it. |
+| `src/hotkeys.rs` | Global shortcuts on their own thread (Ctrl+Shift+M/D, bound stream/camera/leave/pop-out keys). |
+| `src/campreview.rs` | Webcam preview for Settings → Camera (local ffmpeg, nothing sent). |
+| `src/ui/search.rs` | Message search: from:/mentions:/has:/in: filters, results panel. |
 | `src/taskbar.rs` | Voice indicator in the **tray** icon (white idle, green talking, red muted) — background thread, `Shell_NotifyIconW(NIM_MODIFY)` on tray-icon's hidden window. Art in `icon.rs::tray_voice_rgba`. |
 | `src/ui/session_ui.rs` | Server UI: sidebar, chat, attachments, voice stage, PiP, message menu. Biggest file. |
 | `src/ui/chat.rs` | Markdown/code rendering, composer (colour emoji overlay), link cards, search box, seek bar. |
@@ -45,6 +49,9 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 - Discord look: 72 px rail + 240 px sidebar, 48 px headers (sidebar and chat bottom lines meet), floating user
   panel (`user_panel`) over rail + sidebar, Discord type scale in `ui::ts` (16 px messages).
 - Context menus use `menu_item` / `menu_sep` / `menu_frame` (accent hover). Settings use `toggle_row` and `segment`.
+- egui runs ONE pass per frame (`max_passes = 1`): its discard pass replayed clicks, toggling things twice.
+- Main-window fullscreen is done by hand (`ui::win_fullscreen`): winit's makes Windows draw a classic caption bar.
+- Downloads live in `data/cache` (2 GB, oldest first), reused across sessions when the size matches.
 - Faint tints (hover, mention): mix into `th().bg` with `lerp_to_gamma`; egui blends low-alpha fills much brighter
   than expected (`from_rgba_unmultiplied` especially).
 - Inline emoji reserve a slot with `LayoutJob` leading space (`chat::emoji_slot`) so copying text stays clean.
@@ -77,7 +84,7 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 
 ## Status (end of 2026-12-22)
 
-Published: v2.0.0, v2.1.0, v2.3.0 (2.2 was folded into 2.3). Protocol `VERSION` is 7.
+Published: v2.0.0, v2.1.0, v2.3.0 (2.2 was folded into 2.3), v2.3.1, v2.3.2. Protocol `VERSION` is 7.
 2.3: Discord-fidelity redesign, SF Pro, Apple emoji, theme engine, tray voice indicator, fullscreen stage
 auto-hide, minimal remote-control notices, stream-sound echo guard (process loopback excludes diskurt; when it
 can't, stream sound stays off unless "Old Windows" full capture is enabled; shared sound is also ducked while

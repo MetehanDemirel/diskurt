@@ -766,7 +766,7 @@ impl Client {
         e.shared.muted.store(m, Ordering::Relaxed);
         e.shared.deafened.store(d, Ordering::Relaxed);
         if had_loop {
-            e.start_loopback(s.stream_audio_kbps, s.full_loopback, s.duck_stream_audio);
+            e.start_loopback(s.stream_audio_kbps, stream_source(s), s.full_loopback);
         }
         self.audio = Some(e);
     }
@@ -841,7 +841,7 @@ impl Client {
         self.watch(me, true);
         if s.share_audio {
             if let Some(a) = &mut self.audio {
-                a.start_loopback(s.stream_audio_kbps, s.full_loopback, s.duck_stream_audio);
+                a.start_loopback(s.stream_audio_kbps, stream_source(s), s.full_loopback);
             }
         }
         Ok(())
@@ -925,6 +925,14 @@ impl Hello for TcpStream {
 }
 
 /// Start receiving a hosted file into the session cache.
+/// What the stream sound captures, from the settings.
+fn stream_source(s: &Settings) -> crate::appaudio::Source {
+    match s.stream_audio_source.strip_prefix("app:") {
+        Some(exe) if !exe.is_empty() => crate::appaudio::Source::App(exe.to_string()),
+        _ => crate::appaudio::Source::All { excluded: s.stream_audio_exclude.clone() },
+    }
+}
+
 fn fetch_hosted(files: &Arc<FileService>, ctrl_tx: &Sender<Vec<u8>>, id: u64, name: &str, size: u64) {
     if size > MAX_HOSTED {
         return;

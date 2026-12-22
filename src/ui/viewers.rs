@@ -219,8 +219,9 @@ impl App {
                 }
                 let r = Rect::from_center_size(screen.center() + pan, s * zoom);
                 ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-                if bg.hovered() {
-                    ctx.set_cursor_icon(if bg.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                // the hand only while you're actually dragging the picture around
+                if bg.dragged() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
                 // a plain click outside the picture closes
                 if bg.clicked() && pointer.map(|p| !r.contains(p)).unwrap_or(false) {

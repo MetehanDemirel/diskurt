@@ -350,6 +350,13 @@ impl App {
         for n in audio_notes {
             self.toast("Stream sound", &n, YELLOW);
         }
+        let leaks: Vec<String> = self.client.as_ref().and_then(|c| c.audio.as_ref()).map(|a| std::mem::take(&mut *a.shared.leaks.lock())).unwrap_or_default();
+        for app in leaks {
+            if !self.s.stream_audio_exclude.iter().any(|x| x.eq_ignore_ascii_case(&app)) {
+                self.s.stream_audio_exclude.push(app.clone());
+            }
+            self.toast("Stream sound", &format!("Left {app} out of your stream sound — it was replaying your voice."), YELLOW);
+        }
         for u in &users {
             register_avatar(ctx, u.id, &u.name, u.avatar.as_deref());
         }
@@ -645,7 +652,44 @@ impl App {
                 warn(ui, "This is more than Radmin usually carries (~2.5–3 Mbps) — viewers may stutter.");
             }
             ui.add_space(6.0);
-            toggle_row(ui, &mut self.s.share_audio, "Share sound", "Everything your PC plays except diskurt");
+            toggle_row(ui, &mut self.s.share_audio, "Share sound", "Voice chats and your own voice are never included");
+            if self.s.share_audio {
+                // Discord-style: every app, or just one
+                let apps: Vec<String> = match ctx.data(|d| d.get_temp::<(Instant, Vec<String>)>(egui::Id::new("golive-apps"))) {
+                    Some((t, v)) if t.elapsed().as_secs() < 3 => v,
+                    _ => {
+                        let me = std::process::id();
+                        let mut v: Vec<String> = crate::appaudio::sessions()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|a| crate::appaudio::skip_reason(a, me, &[]).is_none())
+                            .map(|a| a.exe)
+                            .collect();
+                        v.sort_by_key(|x| x.to_lowercase());
+                        v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("golive-apps"), (Instant::now(), v.clone())));
+                        v
+                    }
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Sound from").color(th().muted));
+                    if segment(ui, "Every app", !self.s.stream_audio_source.starts_with("app:")).on_hover_text("Everything playing sound, except voice apps and audio routers").clicked() {
+                        self.s.stream_audio_source = "all".into();
+                    }
+                    for a in &apps {
+                        let key = format!("app:{a}");
+                        if segment(ui, a, self.s.stream_audio_source.eq_ignore_ascii_case(&key)).on_hover_text(format!("Only {a}")).clicked() {
+                            self.s.stream_audio_source = key;
+                        }
+                    }
+                    // a chosen app that isn't playing right now stays selectable
+                    if let Some(cur) = self.s.stream_audio_source.strip_prefix("app:") {
+                        if !apps.iter().any(|a| a.eq_ignore_ascii_case(cur)) {
+                            segment(ui, &format!("{cur} (not playing)"), true);
+                        }
+                    }
+                });
+            }
             ui.add_space(8.0);
             if ui.add(egui::Button::new(semibold("Go Live", 15.0).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0).min_size(Vec2::new(440.0, 38.0))).clicked() {
                 go = true;
@@ -2190,6 +2234,7 @@ impl App {
                         if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-440.0, -460.0)) {
                             self.chat_input.push_str(&e);
                             self.focus_composer = true;
+                            chat::cursor_to_end(ui.ctx(), egui::Id::new("composer"), &self.chat_input);
                         }
                     }
                 });
@@ -2207,6 +2252,8 @@ impl App {
                 self.chat_input.push(' ');
                 self.focus_composer = true;
                 send_now = false;
+                // keep typing after the completed name, not where the cursor was
+                chat::cursor_to_end(ui.ctx(), egui::Id::new("composer"), &self.chat_input);
             }
             if send_now {
                 for p in std::mem::take(&mut self.pending) {

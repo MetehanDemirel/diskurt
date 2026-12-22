@@ -1,5 +1,5 @@
-//! System-audio capture that EXCLUDES diskurt itself (Windows 10 2004+ process loopback),
-//! so viewers hear the game/video but not the voice chat playing on the streamer's PC.
+//! Per-process audio capture (Windows 10 2004+ process loopback): one app's sound (include), or
+//! everything except diskurt (exclude), so viewers hear the game/video but not the voice chat.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -36,7 +36,14 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl {
 
 /// Capture 48 kHz stereo f32 of everything except this process tree until `stop` is set.
 /// `on_ready` runs once capture has really started. Blocks the calling thread.
-pub fn capture_excluding_self(stop: Arc<AtomicBool>, on_ready: impl FnOnce(), mut on_data: impl FnMut(&[f32])) -> anyhow::Result<()> {
+pub fn capture_excluding_self(stop: Arc<AtomicBool>, on_ready: impl FnOnce(), on_data: impl FnMut(&[f32])) -> anyhow::Result<()> {
+    capture_process(unsafe { GetCurrentProcessId() }, false, stop, on_ready, on_data)
+}
+
+/// Capture 48 kHz stereo f32 of one process tree (`include`) or of everything but it, until `stop`
+/// is set. Include mode taps that app's own audio, before any router (Sonar, Voicemeeter…) mixes
+/// it with other sound. Blocks the calling thread.
+pub fn capture_process(pid: u32, include: bool, stop: Arc<AtomicBool>, on_ready: impl FnOnce(), mut on_data: impl FnMut(&[f32])) -> anyhow::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut ready = Some(on_ready);
@@ -45,19 +52,19 @@ pub fn capture_excluding_self(stop: Arc<AtomicBool>, on_ready: impl FnOnce(), mu
                 f();
             }
         };
-        let r = run(&stop, &mut ready_dyn, &mut on_data);
+        let r = run(pid, include, &stop, &mut ready_dyn, &mut on_data);
         CoUninitialize();
         r
     }
 }
 
-unsafe fn run(stop: &AtomicBool, on_ready: &mut dyn FnMut(), on_data: &mut dyn FnMut(&[f32])) -> anyhow::Result<()> {
+unsafe fn run(pid: u32, include: bool, stop: &AtomicBool, on_ready: &mut dyn FnMut(), on_data: &mut dyn FnMut(&[f32])) -> anyhow::Result<()> {
     let params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                TargetProcessId: GetCurrentProcessId(),
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                TargetProcessId: pid,
+                ProcessLoopbackMode: if include { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } else { PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE },
             },
         },
     };

@@ -1741,7 +1741,21 @@ impl App {
                         }
                     }
                 });
-                toggle_row(ui, &mut s.duck_stream_audio, "Lower PC sound while I talk", "Stops viewers hearing your voice twice");
+                if !s.stream_audio_exclude.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Left out of stream sound (they replayed your voice):").size(12.5).color(th().muted));
+                    let mut remove = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, x) in s.stream_audio_exclude.iter().enumerate() {
+                            if ui.button(RichText::new(format!("{x}  {}", ic::X)).family(FontFamily::Name("icons".into()))).on_hover_text("Put it back").clicked() {
+                                remove = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = remove {
+                        s.stream_audio_exclude.remove(i);
+                    }
+                }
             }
             ui.label(RichText::new("HEVC gives the best picture per Mbps — ideal for Radmin. Changes apply next time you go live.").small().color(th().faint));
         });
