@@ -400,6 +400,24 @@ impl App {
             }
         }
         self.last_voice = my_voice;
+        // auto-watch: screen shares and webcams in my room start playing by themselves
+        if let Some(room) = my_voice {
+            let live: Vec<(u16, bool, bool)> = c.session.lock().users.values().filter(|u| u.id != me && u.voice == Some(room)).map(|u| (u.id, u.stream.is_some(), u.camera.is_some())).collect();
+            let watched = c.watched_ids();
+            for (uid, stream, cam) in live {
+                for (id, on, want) in [(uid, stream, self.s.auto_watch_streams), (uid | crate::proto::CAM_BIT, cam, self.s.auto_watch_cams)] {
+                    if !on {
+                        // their stream ended: a later one auto-plays again
+                        self.watch_dismissed.remove(&id);
+                        continue;
+                    }
+                    if want && !watched.contains(&id) && !self.watch_dismissed.contains(&id) {
+                        c.watch(id, true);
+                        self.watch_started.insert(id, Instant::now());
+                    }
+                }
+            }
+        }
         // streams from people who aren't in my room (any more) close
         for id in c.watched_ids() {
             let owner = id & !crate::proto::CAM_BIT;
@@ -598,105 +616,119 @@ impl App {
     }
 
     /// Discord-style "Go Live" picker: which screen, quality, sound.
+    /// Go Live: 1) what to share (a screen or one window), 2) quality (three plain choices, custom
+    /// tucked away), 3) sound on/off. That's it.
     fn go_live_dialog(&mut self, ctx: &egui::Context) {
         let Some(mons) = self.go_live.clone() else { return };
         let mut open = true;
         let mut go = false;
         let radmin = self.over_radmin();
+        let mons = if mons.is_empty() { vec![(0u32, "Main screen".to_string())] } else { mons };
+        if self.s.capture == "camera" {
+            self.s.capture = "ddagrab".into();
+        }
+        let tab_key = egui::Id::new("golive-tab");
+        let windows_tab: bool = ctx.data(|d| d.get_temp(tab_key)).unwrap_or(!self.s.capture_window.is_empty());
         egui::Window::new("Go Live").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
-            ui.set_width(440.0);
-            section(ui, "SCREEN");
-            let mons = if mons.is_empty() { vec![(0u32, "Main screen".to_string())] } else { mons };
-            if self.s.capture == "camera" {
-                self.s.capture = "ddagrab".into();
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (i, label) in &mons {
-                    let sel = self.s.monitor == *i && self.s.capture != "camera";
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(176.0, 96.0), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(r, 8.0, if sel { th().accent.gamma_multiply(0.25) } else { th().panel });
-                    p.rect_stroke(r, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { th().accent } else if resp.hovered() { th().muted } else { th().border }), egui::StrokeKind::Inside);
-                    p.text(r.center() - Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, ic::MONITOR, icon_font(26.0), if sel { th().strong } else { th().muted });
-                    // "Screen 1" on top, "1920×1080 · main" under it
-                    let (name, rest) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
-                    p.text(r.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, semibold_font(14.0), th().strong);
-                    if !rest.is_empty() {
-                        p.text(r.center() + Vec2::new(0.0, 30.0), Align2::CENTER_CENTER, rest, FontId::proportional(12.0), th().muted);
-                    }
-                    if resp.clicked() {
-                        self.s.monitor = *i;
-                        if self.s.capture == "camera" {
-                            self.s.capture = "ddagrab".into();
-                        }
-                    }
+            ui.set_width(460.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            // 1 — what to share
+            ui.horizontal(|ui| {
+                if segment(ui, "Screen", !windows_tab).clicked() {
+                    ctx.data_mut(|d| d.insert_temp(tab_key, false));
+                    self.s.capture_window.clear();
+                }
+                if segment(ui, "Window", windows_tab).clicked() {
+                    ctx.data_mut(|d| d.insert_temp(tab_key, true));
                 }
             });
-            ui.add_space(8.0);
-            section(ui, "QUALITY");
-            ui.horizontal_wrapped(|ui| {
-                let s = &mut self.s;
-                let mut opt = |ui: &mut egui::Ui, label: &str, h: u32, fps: u32, kbps: u32| {
-                    let on = s.out_height == h && s.fps == fps && s.bitrate_kbps == kbps;
-                    if ui.add(egui::Button::new(label).fill(if on { th().accent } else { th().active })).clicked() {
-                        (s.out_height, s.fps, s.bitrate_kbps) = (h, fps, kbps);
-                    }
-                };
-                opt(ui, "1080p 45 · Radmin", 1080, 45, 2_500);
-                opt(ui, "1080p 60 · Radmin", 1080, 60, 2_800);
-                opt(ui, "1080p 60 · fast", 1080, 60, 8_000);
-                opt(ui, "1440p 60 · LAN", 1440, 60, 25_000);
-            });
-            ui.label(RichText::new(format!("{}p · {} fps · {:.1} Mbps · {}", if self.s.out_height == 0 { "native".into() } else { self.s.out_height.to_string() }, self.s.fps, self.s.bitrate_kbps as f32 / 1000.0, video::codec_name(&self.s.encoder))).small().color(th().faint));
-            if radmin && self.s.bitrate_kbps > RADMIN_SAFE_KBPS {
-                warn(ui, "This is more than Radmin usually carries (~2.5–3 Mbps) — viewers may stutter.");
-            }
-            ui.add_space(6.0);
-            toggle_row(ui, &mut self.s.share_audio, "Share sound", "Voice chats and your own voice are never included");
-            if self.s.share_audio {
-                // Discord-style: every app, or just one
-                let apps: Vec<String> = match ctx.data(|d| d.get_temp::<(Instant, Vec<String>)>(egui::Id::new("golive-apps"))) {
-                    Some((t, v)) if t.elapsed().as_secs() < 3 => v,
-                    _ => {
-                        let me = std::process::id();
-                        let mut v: Vec<String> = crate::appaudio::sessions()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|a| crate::appaudio::skip_reason(a, me, &[]).is_none())
-                            .map(|a| a.exe)
-                            .collect();
-                        v.sort_by_key(|x| x.to_lowercase());
-                        v.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("golive-apps"), (Instant::now(), v.clone())));
-                        v
-                    }
-                };
+            if !windows_tab {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Sound from").color(th().muted));
-                    if segment(ui, "Every app", !self.s.stream_audio_source.starts_with("app:")).on_hover_text("Everything playing sound, except voice apps and audio routers").clicked() {
-                        self.s.stream_audio_source = "all".into();
-                    }
-                    for a in &apps {
-                        let key = format!("app:{a}");
-                        if segment(ui, a, self.s.stream_audio_source.eq_ignore_ascii_case(&key)).on_hover_text(format!("Only {a}")).clicked() {
-                            self.s.stream_audio_source = key;
+                    for (i, label) in &mons {
+                        let sel = self.s.monitor == *i && self.s.capture_window.is_empty();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(144.0, 84.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(r, 8.0, if sel { th().accent.gamma_multiply(0.25) } else { th().panel.to_opaque() });
+                        p.rect_stroke(r, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { th().accent } else if resp.hovered() { th().muted } else { th().border.to_opaque() }), egui::StrokeKind::Inside);
+                        p.text(r.center() - Vec2::new(0.0, 16.0), Align2::CENTER_CENTER, ic::MONITOR, icon_font(24.0), if sel { th().strong } else { th().muted });
+                        let (name, rest) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
+                        p.text(r.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, semibold_font(14.0), th().strong);
+                        if !rest.is_empty() {
+                            p.text(r.center() + Vec2::new(0.0, 28.0), Align2::CENTER_CENTER, rest, FontId::proportional(11.5), th().muted);
                         }
-                    }
-                    // a chosen app that isn't playing right now stays selectable
-                    if let Some(cur) = self.s.stream_audio_source.strip_prefix("app:") {
-                        if !apps.iter().any(|a| a.eq_ignore_ascii_case(cur)) {
-                            segment(ui, &format!("{cur} (not playing)"), true);
+                        if resp.clicked() {
+                            self.s.monitor = *i;
+                            self.s.capture_window.clear();
                         }
                     }
                 });
+            } else {
+                let wins: Vec<String> = match ctx.data(|d| d.get_temp::<(Instant, Vec<String>)>(egui::Id::new("golive-wins"))) {
+                    Some((t, v)) if t.elapsed().as_secs() < 3 => v,
+                    _ => {
+                        let v = video::list_windows();
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("golive-wins"), (Instant::now(), v.clone())));
+                        v
+                    }
+                };
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    for w in &wins {
+                        let label: String = w.chars().take(60).collect();
+                        if menu_item(ui, if self.s.capture_window == *w { ic::CHECK } else { "" }, &label, th().text) {
+                            self.s.capture_window = w.clone();
+                        }
+                    }
+                    if wins.is_empty() {
+                        ui.label(RichText::new("No windows to share.").color(th().muted));
+                    }
+                });
             }
-            ui.add_space(8.0);
-            if ui.add(egui::Button::new(semibold("Go Live", 15.0).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0).min_size(Vec2::new(440.0, 38.0))).clicked() {
+            ui.add_space(6.0);
+            // 2 — quality
+            ui.label(semibold("Quality", 13.0).color(th().muted));
+            ui.horizontal_wrapped(|ui| {
+                for (label, tip, h, fps) in [("Smooth", "Fast games — 720p, 60 fps", 720u32, 60u32), ("Balanced", "Most things — 1080p, 45 fps", 1080, 45), ("Sharp text", "Code, documents, menus — 1080p, 30 fps", 1080, 30)] {
+                    let on = self.s.out_height == h && self.s.fps == fps;
+                    if segment(ui, label, on).on_hover_text(tip).clicked() {
+                        self.s.out_height = h;
+                        self.s.fps = fps;
+                        self.s.bitrate_kbps = video::auto_bitrate(h, fps, radmin);
+                    }
+                }
+            });
+            egui::CollapsingHeader::new(RichText::new(format!("Custom  ·  {} · {} fps", if self.s.out_height == 0 { "native".to_string() } else { format!("{}p", self.s.out_height) }, self.s.fps)).size(13.0).color(th().muted)).id_salt("golive-custom").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (h, label) in [(480u32, "480p"), (720, "720p"), (960, "960p"), (1080, "1080p"), (1440, "1440p"), (0, "Native")] {
+                        if segment(ui, label, self.s.out_height == h).clicked() {
+                            self.s.out_height = h;
+                            self.s.bitrate_kbps = video::auto_bitrate(h, self.s.fps, radmin);
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for f in [20u32, 30, 45, 60] {
+                        if segment(ui, &format!("{f} fps"), self.s.fps == f).clicked() {
+                            self.s.fps = f;
+                            self.s.bitrate_kbps = video::auto_bitrate(self.s.out_height, f, radmin);
+                        }
+                    }
+                });
+            });
+            if radmin && self.s.bitrate_kbps > RADMIN_SAFE_KBPS {
+                warn(ui, "More than Radmin usually carries — viewers may stutter. Pick Smooth or Balanced.");
+            }
+            ui.add_space(4.0);
+            // 3 — sound
+            toggle_row(ui, &mut self.s.share_audio, "Share sound", "What your apps play — voice chats are never included");
+            ui.add_space(6.0);
+            let ready = !windows_tab || !self.s.capture_window.is_empty();
+            if ui.add_enabled(ready, egui::Button::new(semibold("Go Live", 15.0).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0).min_size(Vec2::new(460.0, 40.0))).clicked() {
                 go = true;
             }
         });
         if go {
             self.go_live = None;
+            self.s.stream_audio_source = "all".into();
             let s = self.s.clone();
             if let Some(c) = &mut self.client {
                 if let Err(e) = c.start_stream(&s) {
@@ -786,6 +818,9 @@ impl App {
                 Act::Watch(u, on) => {
                     if on {
                         self.watch_started.insert(u, Instant::now());
+                        self.watch_dismissed.remove(&u);
+                    } else {
+                        self.watch_dismissed.insert(u);
                     }
                     c.watch(u, on);
                     self.focused = if on { Some(u) } else { None };
@@ -1052,12 +1087,14 @@ impl App {
                                 let ncol = if talk || resp.hovered() { th().strong } else { th().muted };
                                 let mut x = r.right() - 8.0;
                                 let ic_font = icon_font(14.0);
-                                if u.deafened {
+                                if u.deafened || u.server_deafened {
                                     p.text(egui::pos2(x, r.center().y), Align2::RIGHT_CENTER, ic::HEADPHONE_OFF, ic_font.clone(), RED);
                                     x -= 20.0;
                                 }
-                                if u.muted {
-                                    p.text(egui::pos2(x, r.center().y), Align2::RIGHT_CENTER, ic::MIC_OFF, ic_font.clone(), RED);
+                                let local = self.s.local_mutes.contains(&u.name);
+                                if u.muted || u.server_muted || local {
+                                    // grey = muted just for you
+                                    p.text(egui::pos2(x, r.center().y), Align2::RIGHT_CENTER, ic::MIC_OFF, ic_font.clone(), if u.muted || u.server_muted { RED } else { th().muted });
                                     x -= 20.0;
                                 }
                                 if u.camera.is_some() {
@@ -1084,7 +1121,10 @@ impl App {
                                         self.profile_card = Some((u.id, r.right_top() + Vec2::new(8.0, 0.0)));
                                     }
                                 }
-                                resp.on_hover_text(if u.stream.is_some() { "Watch Stream" } else { "View Profile" });
+                                let resp = resp.on_hover_text(if u.stream.is_some() { "Watch Stream" } else { "View Profile" });
+                                let u2 = (*u).clone();
+                                let my_rank = me.as_ref().map(|m| m.rank()).unwrap_or(0);
+                                resp.context_menu(|ui| self.user_menu(ui, &u2, my_id, my_rank, false, acts));
                             }
                         }
                         ui.add_space(14.0);
@@ -1515,6 +1555,23 @@ impl App {
                 ui.close_menu();
             }
             menu_sep(ui);
+            let muted_me = self.s.local_mutes.contains(&u.name);
+            if menu_item(ui, if muted_me { ic::CHECK } else { "" }, "Mute", th().text) {
+                if muted_me {
+                    self.s.local_mutes.retain(|n| n != &u.name);
+                } else {
+                    self.s.local_mutes.push(u.name.clone());
+                }
+            }
+            if my_rank >= 1 && u.rank() < my_rank {
+                if menu_item(ui, if u.server_muted { ic::CHECK } else { "" }, "Server Mute", RED) {
+                    acts.push(Act::Send(C2S::ServerMute { user: u.id, mute: !u.server_muted, deafen: u.server_deafened }));
+                }
+                if menu_item(ui, if u.server_deafened { ic::CHECK } else { "" }, "Server Deafen", RED) {
+                    acts.push(Act::Send(C2S::ServerMute { user: u.id, mute: u.server_muted, deafen: !u.server_deafened }));
+                }
+            }
+            menu_sep(ui);
             ui.label(semibold("User Volume", 12.0).color(th().muted));
             let v = self.s.user_volumes.entry(u.name.clone()).or_insert(1.0);
             ui.add(egui::Slider::new(v, 0.0..=4.0).show_value(true).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
@@ -1759,6 +1816,22 @@ impl App {
                 let mut toolbar_drawn = false;
                 let mut prev: Option<&Message> = start.checked_sub(1).map(|i| &msgs[i]);
                 let author_key = |m: &Message| if m.uid.is_empty() { format!("#{}", m.from) } else { m.uid.clone() };
+                // people who aren't connected now: their last known picture from contacts
+                let offline_ids: HashMap<String, u16> = {
+                    let contacts = self.peer.contacts.lock();
+                    let mut map = HashMap::new();
+                    for m in msgs.iter().skip(start) {
+                        if m.uid.is_empty() || map.contains_key(&m.uid) || users.get(&m.from).map(|u| u.uid == m.uid).unwrap_or(false) {
+                            continue;
+                        }
+                        let id = (media::id_of(&m.uid) % 997) as u16 + 3000;
+                        if let Some(c) = contacts.get(&m.uid) {
+                            register_avatar(ctx, id, &m.name, c.profile.avatar.as_deref());
+                        }
+                        map.insert(m.uid.clone(), id);
+                    }
+                    map
+                };
                 for (mi, m) in msgs.iter().enumerate().skip(start) {
                     let mine = mine_flags[mi];
                     let day = (m.ts as i64 + off).div_euclid(86_400);
@@ -1790,7 +1863,11 @@ impl App {
                     prev = Some(m);
                     let author = users.get(&m.from).filter(|u| m.uid.is_empty() || u.uid == m.uid);
                     let color = author.map(|u| u.color).unwrap_or(m.color);
-                    let cid_for_color = if m.from == 0 { (media::id_of(&m.uid) % 997) as u16 } else { m.from };
+                    let cid_for_color = match (author, offline_ids.get(&m.uid)) {
+                        (Some(_), _) => m.from,
+                        (None, Some(id)) => *id,
+                        (None, None) => if m.from == 0 { (media::id_of(&m.uid) % 997) as u16 } else { m.from },
+                    };
                     let name_col = user_color(cid_for_color, color).lerp_to_gamma(Color32::WHITE, 0.25);
                     let mentioned = !me_name.is_empty() && !mine && (m.text.to_lowercase().contains(&format!("@{me_name}")) || m.text.contains("@everyone") || m.text.contains("@here"));
                     // the gap between groups stays outside the hover / mention background
@@ -3108,9 +3185,19 @@ impl App {
                     p.rect_filled(live, 3.0, RED);
                     p.text(live.center(), Align2::CENTER_CENTER, "LIVE", FontId::new(9.5, FontFamily::Name("semibold".into())), Color32::WHITE);
                     p.text(tag.min + Vec2::new(46.0, 11.0), Align2::LEFT_CENTER, &user.name, font, Color32::WHITE);
-                    if self.s.show_stats {
-                        if let Some(st) = stats.get(id) {
-                            p.text(r.right_top() + Vec2::new(-10.0, 10.0), Align2::RIGHT_TOP, st, FontId::monospace(11.0), Color32::from_white_alpha(170));
+                    let fresh = self.watch_started.get(id).map(|t| t.elapsed().as_secs_f32() < 5.0).unwrap_or(false);
+                    if self.s.show_stats || ui.rect_contains_pointer(r) || fresh {
+                        if let Some(v) = c.viewers.lock().get(id) {
+                            let secs = v.started.elapsed().as_secs_f64().max(0.5);
+                            let fps = v.decoded.load(Ordering::Relaxed) as f64 / secs;
+                            let txt = if self.s.show_stats { stats.get(id).cloned().unwrap_or_default() } else { format!("{}p · {:.0} fps · {}", v.info.height, fps.min(v.info.fps as f64 + 1.0), v.info.codec) };
+                            let gal = p.layout_no_wrap(txt, semibold_font(12.0), Color32::WHITE);
+                            let pill = Rect::from_min_size(egui::pos2(r.right() - gal.size().x - 26.0, r.top() + 10.0), gal.size() + Vec2::new(16.0, 8.0));
+                            p.rect_filled(pill, pill.height() / 2.0, Color32::from_black_alpha(160));
+                            p.galley(pill.min + Vec2::new(8.0, 4.0), gal, Color32::WHITE);
+                            if fresh {
+                                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                            }
                         }
                     }
                     }

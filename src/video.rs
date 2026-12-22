@@ -119,8 +119,12 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
     push(&mut a, &["-hide_banner", "-nostdin", "-loglevel", &s.ffmpeg_loglevel]);
     let fps = s.fps.clamp(1, 240).to_string();
     let dm = if s.draw_mouse { "1" } else { "0" };
-    let hw_in = s.capture == "ddagrab";
-    if s.capture == "camera" {
+    // one window: GDI capture by title (follows the window wherever it is)
+    let window = s.capture != "camera" && !s.capture_window.is_empty();
+    let hw_in = s.capture == "ddagrab" && !window;
+    if window {
+        push(&mut a, &["-f", "gdigrab", "-framerate", &fps, "-draw_mouse", dm, "-i", &format!("title={}", s.capture_window)]);
+    } else if s.capture == "camera" {
         // let the camera pick its own frame rate; forcing one makes many webcams refuse to open
         push(&mut a, &["-f", "dshow", "-rtbufsize", "64M", "-i", &format!("video={}", s.camera)]);
     } else if hw_in {
@@ -627,6 +631,45 @@ pub fn list_monitors() -> Vec<(u32, String)> {
     let mut rects: Vec<RECT> = Vec::new();
     unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut rects as *mut Vec<RECT> as LPARAM) };
     rects.iter().enumerate().map(|(i, r)| (i as u32, label(i as u32, r.left, r.top, r.right, r.bottom))).collect()
+}
+
+/// Titles of the windows you could share (visible, titled, not tool windows, not diskurt).
+pub fn list_windows() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowLongW, InternalGetWindowText, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW};
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        let list = &mut *(out as *mut Vec<String>);
+        if IsWindowVisible(h) == 0 || IsIconic(h) != 0 || (GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW) != 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 256];
+        // (never blocks on a hung window, unlike GetWindowText)
+        let n = InternalGetWindowText(h, buf.as_mut_ptr(), buf.len() as i32);
+        let t = String::from_utf16_lossy(&buf[..(n.max(0) as usize).min(buf.len())]);
+        if !t.trim().is_empty() && t != "diskurt" && t != "Program Manager" && !list.contains(&t) {
+            list.push(t);
+        }
+        1
+    }
+    let mut v: Vec<String> = Vec::new();
+    unsafe { EnumWindows(Some(each), &mut v as *mut Vec<String> as LPARAM) };
+    v
+}
+
+/// A sensible bitrate for a resolution and frame rate (HEVC/AV1-class encoders), kept under
+/// what Radmin's relay carries when you're on Radmin.
+pub fn auto_bitrate(height: u32, fps: u32, radmin: bool) -> u32 {
+    let base = match height {
+        0 => 5_000,
+        h if h <= 480 => 1_200,
+        h if h <= 720 => 2_000,
+        h if h <= 960 => 2_600,
+        h if h <= 1080 => 3_500,
+        _ => 6_500,
+    } as f32;
+    let k = (fps.max(10) as f32 / 30.0).powf(0.6);
+    let kbps = (base * k).round() as u32;
+    if radmin { kbps.min(crate::ui::RADMIN_SAFE_KBPS) } else { kbps }
 }
 
 /// Webcams ffmpeg can open (DirectShow video devices).

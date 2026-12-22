@@ -740,7 +740,8 @@ impl Client {
     pub fn apply_live(&self, s: &Settings) {
         let (vols, svols) = {
             let ss = self.session.lock();
-            let v = ss.users.values().filter_map(|u| s.user_volumes.get(&u.name).map(|v| (u.id, *v))).collect();
+            // muted for me = volume 0
+            let v = ss.users.values().filter_map(|u| if s.local_mutes.contains(&u.name) { Some((u.id, 0.0)) } else { s.user_volumes.get(&u.name).map(|v| (u.id, *v)) }).collect();
             let sv = ss.users.values().filter_map(|u| s.stream_volumes.get(&u.name).map(|v| (u.id, *v))).collect();
             (v, sv)
         };

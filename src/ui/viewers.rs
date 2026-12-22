@@ -252,6 +252,10 @@ impl App {
                 if ui.small_button("100%").on_hover_text("Actual size (1)").clicked() {
                     self.viewer_zoom = Some((1.0, Vec2::ZERO));
                 }
+                if ui.add(egui::Button::new(semibold("Edit", 13.0).color(Color32::WHITE)).fill(th().accent)).on_hover_text("Draw, blur, crop, add text or emoji — then copy or send it").clicked() {
+                    self.editor = super::editor::Editor::open(&path, &name);
+                    close = true;
+                }
                 if ui.small_button("Save as…").clicked() {
                     if let Some(dst) = rfd::FileDialog::new().set_file_name(&name).save_file() {
                         let _ = std::fs::copy(&path, dst);

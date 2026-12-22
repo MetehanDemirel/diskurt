@@ -92,6 +92,8 @@ pub struct Settings {
     pub encoder: String,
     /// "ddagrab" | "gdigrab"
     pub capture: String,
+    /// share just this window (by title); empty = the whole screen
+    pub capture_window: String,
     pub monitor: u32,
     /// 0 = native, otherwise output height
     pub out_height: u32,
@@ -143,6 +145,13 @@ pub struct Settings {
     pub camera_mirror: bool,
     /// camera switched off like a muted mic: nothing can turn it on until it's enabled again
     pub camera_disabled: bool,
+    /// start watching screen shares / webcams in my voice channel as soon as they go live
+    pub auto_watch_streams: bool,
+    pub auto_watch_cams: bool,
+    /// people muted just for me (by name, like the volume settings)
+    pub local_mutes: Vec<String>,
+    /// "auto" | "opengl" | "directx"
+    pub renderer: String,
     pub pip_size: f32,
     pub avatar: Option<String>,
     pub banner: Option<String>,
@@ -251,6 +260,7 @@ impl Default for Settings {
 
             encoder: "hevc_nvenc".into(),
             capture: "ddagrab".into(),
+            capture_window: String::new(),
             monitor: 0,
             out_height: 1080,
             fps: 60,
@@ -288,6 +298,10 @@ impl Default for Settings {
             camera: String::new(),
             camera_mirror: false,
             camera_disabled: false,
+            auto_watch_streams: true,
+            auto_watch_cams: true,
+            local_mutes: Vec::new(),
+            renderer: "auto".into(),
             pip_size: 400.0,
             avatar: None,
             banner: None,
@@ -348,6 +362,8 @@ impl Settings {
             s.theme = "discord".into();
             s.relative_time = false;
         }
+        // 2.3.3: stream sound is always "every app" (the per-app picker is gone)
+        s.stream_audio_source = "all".into();
         if s.settings_rev < 2 && s.capture == "camera" {
             // 2.3.1: the camera left the Go Live picker; screen share is always a screen again
             s.capture = "ddagrab".into();

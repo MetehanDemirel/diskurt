@@ -1,13 +1,14 @@
 [package]
 name = "diskurt"
-version = "2.3.2"
+version = "2.3.3"
 edition = "2021"
 description = "diskurt - voice, screen share and chat over Radmin VPN"
 license = "AGPL-3.0-or-later"
 
 [dependencies]
-eframe = "0.31"
+eframe = { version = "0.31", features = ["wgpu"] }
 egui = "0.31"
+ab_glyph = "0.2"
 cpal = "0.15"
 opus = "0.3"
 nnnoiseless = { version = "0.5", default-features = false }

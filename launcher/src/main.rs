@@ -439,14 +439,64 @@ fn main() {
             if let Some(dir) = exe.parent() {
                 cmd.current_dir(dir);
             }
-            if let Err(e) = cmd.spawn() {
-                message(&format!("Couldn't start diskurt: {e}"), MB_OK | MB_ICONERROR);
+            match cmd.spawn() {
+                Err(e) => {
+                    message(&format!("Couldn't start diskurt: {e}"), MB_OK | MB_ICONERROR);
+                }
+                Ok(child) => watch_start(child, &exe, &args),
             }
         }
         Some(Err(e)) => {
             message(&e, MB_OK | MB_ICONERROR);
         }
         None => {}
+    }
+}
+
+/// Stay around for the first seconds of the app's life: if it dies with an error, say what
+/// happened (from its crash log) and offer safe mode, instead of leaving a blank nothing.
+fn watch_start(mut child: std::process::Child, exe: &Path, args: &[String]) {
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(25) {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(0);
+                // 0 = closed normally / handed over to a running copy, 3 = restarting itself
+                if code == 0 || code == 3 {
+                    return;
+                }
+                let data = install_dir().join("data");
+                let tail = |name: &str, n: usize| -> String {
+                    std::fs::read_to_string(data.join(name)).map(|t| t.lines().rev().take(n).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("
+")).unwrap_or_default()
+                };
+                let mut why = tail("crash.log", 8);
+                if why.trim().is_empty() {
+                    why = tail("startup.log", 5);
+                }
+                if why.trim().is_empty() {
+                    why = format!("exit code {code:#x}");
+                }
+                let text = format!("diskurt stopped while starting.
+
+{why}
+
+Start it in safe mode (compatibility graphics)?
+
+If this keeps happening, update your graphics driver and send this message to whoever runs your server.");
+                if message(&text, MB_YESNO | MB_ICONERROR) == IDYES {
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.arg("--launched").arg("--safe").args(args);
+                    if let Some(dir) = exe.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    let _ = cmd.spawn();
+                }
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) => return,
+        }
     }
 }
 

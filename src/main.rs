@@ -21,6 +21,7 @@ mod proto;
 mod remote;
 mod server;
 mod settings;
+mod startup;
 mod taskbar;
 mod ui;
 mod video;
@@ -179,11 +180,17 @@ fn main() -> eframe::Result<()> {
             let _ = std::fs::copy(&staged, &launcher).map(|_| std::fs::remove_file(&staged));
         }
     }
+    // a copy restarting itself (other renderer): let the old one release the single-instance lock
+    if args.iter().any(|a| a == "--restarted") {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     if std::env::var_os("DISKURT_DATA_DIR").is_none() && !single_instance() {
         return Ok(());
     }
     let s = settings::Settings::load();
     let start_hidden = std::env::args().any(|a| a == "--tray");
+    startup::install_crash_handler();
+    let renderer = startup::pick_renderer(&s, args.iter().any(|a| a == "--safe"));
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1);
         if s.high_priority {
@@ -192,7 +199,7 @@ fn main() -> eframe::Result<()> {
         }
     }
     let icon = egui::IconData { rgba: icon::icon_rgba(256), width: 256, height: 256 };
-    let opts = eframe::NativeOptions {
+    let mut opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("diskurt")
             .with_app_id("diskurt")
@@ -207,5 +214,11 @@ fn main() -> eframe::Result<()> {
         hardware_acceleration: eframe::HardwareAcceleration::Required,
         ..Default::default()
     };
-    eframe::run_native("diskurt", opts, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, s, start_hidden)))))
+    startup::apply_renderer(&mut opts, renderer);
+    startup::watchdog(renderer);
+    let r = eframe::run_native("diskurt", opts, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, s, start_hidden)))));
+    if let Err(e) = &r {
+        startup::failed(renderer, &e.to_string());
+    }
+    r
 }

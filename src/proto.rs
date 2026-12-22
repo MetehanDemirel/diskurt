@@ -112,6 +112,11 @@ pub struct UserInfo {
     /// profile banner (3:1 JPEG, base64)
     #[serde(default)]
     pub banner: Option<String>,
+    /// a moderator muted / deafened them for everyone
+    #[serde(default)]
+    pub server_muted: bool,
+    #[serde(default)]
+    pub server_deafened: bool,
 }
 
 pub const ROLE_MOD: u8 = 1;
@@ -282,6 +287,8 @@ pub enum C2S {
     DeleteRole(u32),
     GiveRole { user: u16, role: u32, on: bool },
     Kick(u16),
+    /// moderators: mute / deafen someone for the whole server
+    ServerMute { user: u16, mute: bool, deafen: bool },
     StreamStart(StreamInfo),
     StreamStop,
     CamStart(StreamInfo),

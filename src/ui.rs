@@ -10,6 +10,7 @@ use std::time::Instant;
 
 mod chat;
 mod dialogs;
+mod editor;
 mod emoji;
 mod home;
 mod media;
@@ -569,14 +570,16 @@ static QUIT: AtomicBool = AtomicBool::new(false);
 fn main_hwnd() -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, InternalGetWindowText};
     unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, &mut pid);
         if pid == GetCurrentProcessId() {
             let mut buf = [0u16; 16];
-            let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
-            if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "diskurt" {
+            // InternalGetWindowText: GetWindowText would *send* WM_GETTEXT to windows of other
+            // threads (wgpu's hidden helpers) and wait for them forever — a deadlock
+            let n = InternalGetWindowText(h, buf.as_mut_ptr(), buf.len() as i32);
+            if String::from_utf16_lossy(&buf[..(n.max(0) as usize).min(buf.len())]) == "diskurt" {
                 *(out as *mut HWND) = h;
                 return 0;
             }
@@ -764,6 +767,10 @@ pub struct App {
     msg_menu: Option<(u64, egui::Pos2)>,
     /// background picture texture, by path
     bg_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// startup checks running in the background: (firewall rule ok, ffmpeg works)
+    checks: Arc<parking_lot::Mutex<(Option<bool>, Option<bool>)>>,
+    /// image editor (opened from the image viewer)
+    editor: Option<editor::Editor>,
     /// webcam preview on the Camera settings page (and its texture)
     cam_preview: Option<crate::campreview::CamPreview>,
     cam_tex: Option<(u64, egui::TextureHandle)>,
@@ -771,6 +778,8 @@ pub struct App {
     last_voice: Option<u32>,
     /// when I started watching each stream (room changes need a moment to arrive)
     watch_started: HashMap<u16, Instant>,
+    /// streams I closed myself: auto-watch leaves them alone until they go live again
+    watch_dismissed: HashSet<u16>,
     /// DISKURT_UI_STATE: a UI state to open on start (for screenshots / testing)
     ui_state: Option<String>,
     /// message shown as hovered because of DISKURT_UI_STATE=hover:<id>
@@ -894,12 +903,23 @@ impl App {
             s.bind_ip = ips.first().map(|i| i.1.to_string()).unwrap_or_else(|| "0.0.0.0".into());
         }
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let mut firewall_ok = firewall::rule_exists() && s.firewall_path == exe;
-        if !firewall_ok && firewall::install().is_ok() {
-            s.firewall_path = exe;
-            firewall_ok = true;
+        // nothing here may block the first frame: the firewall rule needs a UAC prompt (which
+        // Windows often opens *behind* other windows) and the first ffmpeg run can sit in an
+        // antivirus scan — both made a new PC show a blank window. They run in the background.
+        let checks: Arc<parking_lot::Mutex<(Option<bool>, Option<bool>)>> = Default::default();
+        {
+            let (checks, s2, exe) = (checks.clone(), s.clone(), exe.clone());
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let ff = video::ffmpeg_available(&s2);
+                checks.lock().1 = Some(ff);
+                ctx.request_repaint();
+                let ok = (firewall::rule_exists() && s2.firewall_path == exe) || firewall::install().is_ok();
+                checks.lock().0 = Some(ok);
+                ctx.request_repaint();
+            });
         }
-        let ffmpeg_ok = video::ffmpeg_available(&s);
+        let (firewall_ok, ffmpeg_ok) = (true, std::path::Path::new(&video::ffmpeg_path(&s)).exists());
         s.save();
         let bind_ip: IpAddr = s.bind_ip.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         let peer = crate::peer::PeerService::start(bind_ip, s.dm_port, crate::peer::Profile { uid: s.uid.clone(), name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence, dm_port: 0, avatar: s.avatar.clone(), banner: s.banner.clone() });
@@ -926,6 +946,7 @@ impl App {
             error: None,
             firewall_ok,
             ffmpeg_ok,
+            checks,
             in_devs: audio::list_devices(true),
             out_devs: audio::list_devices(false),
             binding: None,
@@ -997,8 +1018,10 @@ impl App {
             bg_tex: None,
             last_voice: None,
             cam_preview: None,
+            editor: None,
             cam_tex: None,
             watch_started: HashMap::new(),
+            watch_dismissed: HashSet::new(),
             ui_state: std::env::var("DISKURT_UI_STATE").ok().filter(|v| !v.is_empty()),
             ui_state_hover: None,
             s,
@@ -1475,18 +1498,47 @@ impl App {
                 ui.add(egui::TextEdit::multiline(&mut self.s.about).char_limit(400).desired_rows(4).desired_width(320.0).margin(Vec2::new(10.0, 8.0)));
                 ui.add_space(12.0);
                 section(ui, "PICTURE & BANNER");
+                // two tiles: a preview, a primary "Change" button and a quiet "Remove" link
                 ui.horizontal(|ui| {
-                    if ui.button("Change picture").clicked() {
-                        self.cropper = dialogs::Cropper::open(ui.ctx(), dialogs::CropFor::Avatar);
-                    }
-                    if self.s.avatar.is_some() && ui.small_button("Remove").clicked() {
-                        self.s.avatar = None;
-                    }
-                    if ui.button("Change banner").clicked() {
-                        self.cropper = dialogs::Cropper::open(ui.ctx(), dialogs::CropFor::Banner);
-                    }
-                    if self.s.banner.is_some() && ui.small_button("Remove").clicked() {
-                        self.s.banner = None;
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for banner in [false, true] {
+                        egui::Frame::new().fill(th().panel.to_opaque()).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                            ui.set_width(140.0);
+                            ui.vertical_centered(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(120.0, 56.0), Sense::hover());
+                                if banner {
+                                    let br = r.shrink2(Vec2::new(0.0, 6.0));
+                                    ui.painter().rect_filled(br, 6.0, user_color(my_id, self.s.color).gamma_multiply(0.7));
+                                    if let Some(t) = self.s.banner.as_deref().and_then(|b| session_ui::banner_texture(ui.ctx(), b)) {
+                                        session_ui::paint_cover(ui.painter(), br, &t, egui::CornerRadius::same(6));
+                                    }
+                                } else {
+                                    session_ui::register_avatar(ui.ctx(), my_id, &self.s.nickname, self.s.avatar.as_deref());
+                                    session_ui::draw_avatar(ui.painter(), r.center(), 56.0, my_id, self.s.color, &self.s.nickname, false, None, th().panel);
+                                }
+                                ui.add_space(6.0);
+                                let label = if banner { "Change Banner" } else { "Change Picture" };
+                                if ui.add(egui::Button::new(semibold(label, 13.5).color(Color32::WHITE)).fill(th().accent).corner_radius(4.0).min_size(Vec2::new(120.0, 30.0))).clicked() {
+                                    self.cropper = dialogs::Cropper::open(ui.ctx(), if banner { dialogs::CropFor::Banner } else { dialogs::CropFor::Avatar });
+                                }
+                                let has = if banner { self.s.banner.is_some() } else { self.s.avatar.is_some() };
+                                if has {
+                                    let rm = ui.add(egui::Label::new(RichText::new("Remove").size(13.0).color(th().muted)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if rm.hovered() {
+                                        ui.painter().line_segment([rm.rect.left_bottom(), rm.rect.right_bottom()], Stroke::new(1.0_f32, th().muted));
+                                    }
+                                    if rm.clicked() {
+                                        if banner {
+                                            self.s.banner = None;
+                                        } else {
+                                            self.s.avatar = None;
+                                        }
+                                    }
+                                } else {
+                                    ui.label(RichText::new(" ").size(13.0));
+                                }
+                            });
+                        });
                     }
                 });
                 ui.add_space(12.0);
@@ -1731,6 +1783,8 @@ impl App {
             });
             ui.add_space(6.0);
             toggle_row(ui, &mut s.draw_mouse, "Show cursor", "Viewers see your mouse pointer");
+            toggle_row(ui, &mut s.auto_watch_streams, "Auto-watch screen shares", "Start watching as soon as someone in your voice channel goes live");
+            toggle_row(ui, &mut s.auto_watch_cams, "Auto-watch webcams", "Start watching cameras in your voice channel automatically");
             toggle_row(ui, &mut s.share_audio, "Share PC sound", "What your PC plays; diskurt's own voice chat is left out");
             if s.share_audio {
                 ui.horizontal(|ui| {
@@ -2076,6 +2130,16 @@ impl App {
         card(ui, |ui| {
             section(ui, "WINDOW & ADVANCED");
             toggle_row(ui, &mut s.custom_titlebar, "Seamless title bar", "Restart to apply");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Graphics").size(15.0).color(th().strong));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for (v, label) in [("directx", "DirectX"), ("opengl", "OpenGL"), ("auto", "Auto")] {
+                        if segment(ui, label, s.renderer == v).on_hover_text("If diskurt's window stays blank, try the other one. Restart to apply.").clicked() {
+                            s.renderer = v.into();
+                        }
+                    }
+                });
+            });
             toggle_row(ui, &mut s.show_dev, "Developer settings", "Encoder tuning, ffmpeg, logs");
         });
     }
@@ -2865,6 +2929,8 @@ impl App {
                 }
                 "type" => self.chat_input = v.to_string(),
                 "search" => ctx.data_mut(|d| d.insert_temp(egui::Id::new("search-run"), v.replace('+', " "))),
+                "edit" => self.editor = editor::Editor::open(std::path::Path::new(v), "test.png"),
+                "golive" => self.go_live = Some(video::list_monitors()),
                 _ => {}
             }
         }
@@ -2949,8 +3015,21 @@ impl eframe::App for App {
         if !self.styled {
             fix_window_styles();
             self.styled = true;
+            crate::startup::first_frame();
         }
         self.feed_taskbar();
+        {
+            let mut ch = self.checks.lock();
+            if let Some(ok) = ch.0.take() {
+                self.firewall_ok = ok;
+                if ok {
+                    self.s.firewall_path = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                }
+            }
+            if let Some(ok) = ch.1.take() {
+                self.ffmpeg_ok = ok;
+            }
+        }
         // close button → tray (unless quitting from the tray menu)
         if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && !QUIT.load(Ordering::SeqCst) && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3029,6 +3108,7 @@ impl eframe::App for App {
         }
         self.dialogs(ctx);
         self.image_viewer(ctx);
+        self.image_editor(ctx);
         self.video_player(ctx);
         self.popouts(ctx);
         self.remote_overlay(ctx);

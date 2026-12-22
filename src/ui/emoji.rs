@@ -213,6 +213,17 @@ fn tile(ctx: &egui::Context, idx: usize, px: u32) -> Option<egui::TextureHandle>
     Some(t)
 }
 
+/// An emoji as a `px`×`px` straight-alpha image (for drawing into pictures).
+pub fn rgba(e: &str, px: u32) -> Option<image::RgbaImage> {
+    let t = table();
+    let &idx = t.by_key.get(&strip(e))?;
+    let sheet = SHEET.lock().unwrap().clone()?;
+    let d = &t.defs[idx];
+    let (x, y) = (d.x as u32 * CELL + 1, d.y as u32 * CELL + 1);
+    let cell = image::imageops::crop_imm(&*sheet, x, y, 64, 64).to_image();
+    Some(image::imageops::resize(&cell, px, px, image::imageops::FilterType::Lanczos3))
+}
+
 /// Paint an emoji into `rect`, tinted (white = as is); returns false if we have no image for it.
 pub fn paint_tinted(ui: &egui::Ui, rect: egui::Rect, e: &str, tint: egui::Color32) -> bool {
     let t = table();

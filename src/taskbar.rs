@@ -131,7 +131,7 @@ fn find_tray() -> Option<(HWND, u32)> {
         if pid == GetCurrentProcessId() {
             let mut buf = [0u16; 64];
             let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "tray_icon_app" {
+            if String::from_utf16_lossy(&buf[..(n.max(0) as usize).min(buf.len())]) == "tray_icon_app" {
                 *(out as *mut HWND) = hwnd;
                 return 0;
             }

@@ -169,9 +169,14 @@ impl App {
             }
         }
         let mut run = enter && !q.trim().is_empty();
-        if focused || ctx.memory(|m| m.is_popup_open(id.with("pop"))) {
+        // the popup stays while the pointer is on it: pressing the mouse there takes focus away
+        // from the box before the click completes
+        let pop_key = id.with("pop-rect");
+        let over_pop = ctx.data(|d| d.get_temp::<Rect>(pop_key)).zip(ctx.pointer_hover_pos()).map(|(r, p)| r.expand(4.0).contains(p)).unwrap_or(false);
+        let mut pop_rect: Option<Rect> = None;
+        if focused || over_pop {
             let pos = resp.rect.left_bottom() + Vec2::new(-8.0, 8.0);
-            egui::Area::new(id.with("sugg")).fixed_pos(egui::pos2(pos.x.min(ctx.screen_rect().right() - 380.0), pos.y)).order(egui::Order::Foreground).show(&ctx, |ui| {
+            let shown = egui::Area::new(id.with("sugg")).fixed_pos(egui::pos2(pos.x.min(ctx.screen_rect().right() - 380.0), pos.y)).order(egui::Order::Foreground).show(&ctx, |ui| {
                 menu_frame(ui, |ui| {
                     ui.set_width(360.0);
                     if q.trim().is_empty() {
@@ -190,8 +195,7 @@ impl App {
                             ui.painter().text(rr.left_center() + Vec2::new(38.0, -9.0), Align2::LEFT_CENTER, &s.title, semibold_font(14.5), th().strong);
                             ui.painter().text(rr.left_center() + Vec2::new(38.0, 10.0), Align2::LEFT_CENTER, &s.sub, FontId::proportional(13.0), th().muted);
                         }
-                        // act on press: the text box loses focus (closing this) before a click completes
-                        if rresp.is_pointer_button_down_on() || rresp.clicked() {
+                        if rresp.clicked() {
                             match &s.insert {
                                 Some(ins) => {
                                     let cut = q.len() - last.len();
@@ -210,6 +214,24 @@ impl App {
                     }
                 });
             });
+            pop_rect = Some(shown.response.rect);
+        }
+        match pop_rect {
+            Some(r) => ctx.data_mut(|d| d.insert_temp(pop_key, r)),
+            None => ctx.data_mut(|d| d.remove::<Rect>(pop_key)),
+        }
+        // results follow what you type (Enter just closes the suggestions)
+        let live = q.trim().to_string();
+        let current: Option<String> = ctx.data(|d| d.get_temp(egui::Id::new("search-run")));
+        if !parse(&live).is_empty() {
+            if current.as_deref() != Some(live.as_str()) {
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new("search-run"), live.clone());
+                    d.insert_temp(egui::Id::new("search-page"), 0usize);
+                });
+            }
+        } else if live.is_empty() && current.is_some() && focused {
+            ctx.data_mut(|d| d.remove::<String>(egui::Id::new("search-run")));
         }
         if run {
             ctx.data_mut(|d| {

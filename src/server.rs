@@ -1032,6 +1032,16 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             }
             st.refresh_visibility();
         }
+        C2S::ServerMute { user, mute, deafen } => {
+            if st.rank(id) < ROLE_MOD || user == id || st.rank(user) >= st.rank(id) {
+                return;
+            }
+            let Some(c) = st.conns.get_mut(&user) else { return };
+            c.info.server_muted = mute;
+            c.info.server_deafened = deafen;
+            let info = c.info.clone();
+            st.broadcast(&S2C::UserUpdate(info), None);
+        }
         C2S::Kick(target) => {
             if st.rank(id) < ROLE_MOD || target == id || st.rank(target) >= st.rank(id) {
                 return;
@@ -1284,7 +1294,7 @@ fn udp_loop(udp: UdpSocket, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                 }
                 let room = c.info.voice;
                 let voice = p[0] == U_VOICE;
-                if voice && room.is_none() {
+                if voice && (room.is_none() || c.info.server_muted) {
                     continue;
                 }
                 // strip token: [type][id][seq][data]
@@ -1295,7 +1305,7 @@ fn udp_loop(udp: UdpSocket, state: Arc<Mutex<State>>, stop: Arc<AtomicBool>) {
                     if *oid == id || o.info.deafened {
                         continue;
                     }
-                    if voice && o.info.voice != room {
+                    if voice && (o.info.voice != room || o.info.server_deafened) {
                         continue;
                     }
                     if !voice && !o.watching.contains(&id) {

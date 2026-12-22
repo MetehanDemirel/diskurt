@@ -21,6 +21,8 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 | `src/appaudio.rs` | Stream sound, Discord-style: every app playing sound captured on its own (process loopback, include mode) and mixed; voice apps and audio routers (Sonar, Voicemeeter, Discord…) are skipped, an app that's only loud while you talk is dropped (leak detector). `--selftest-apps`, `--selftest-mix` diagnose it. |
 | `src/hotkeys.rs` | Global shortcuts on their own thread (Ctrl+Shift+M/D, bound stream/camera/leave/pop-out keys). |
 | `src/campreview.rs` | Webcam preview for Settings → Camera (local ffmpeg, nothing sent). |
+| `src/ui/editor.rs` | Image editor (viewer → Edit): pen, blur, crop, text (ab_glyph + SF Pro Bold), emoji stamps; copy or send to chat. |
+| `src/startup.rs` | Crash log + message box, startup.log, OpenGL/DirectX renderer with automatic fallback (marker file `data/starting`), 20 s watchdog, `--safe`. The launcher waits 25 s and offers safe mode if the app dies. |
 | `src/ui/search.rs` | Message search: from:/mentions:/has:/in: filters, results panel. |
 | `src/taskbar.rs` | Voice indicator in the **tray** icon (white idle, green talking, red muted) — background thread, `Shell_NotifyIconW(NIM_MODIFY)` on tray-icon's hidden window. Art in `icon.rs::tray_voice_rgba`. |
 | `src/ui/session_ui.rs` | Server UI: sidebar, chat, attachments, voice stage, PiP, message menu. Biggest file. |
@@ -49,6 +51,9 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 - Discord look: 72 px rail + 240 px sidebar, 48 px headers (sidebar and chat bottom lines meet), floating user
   panel (`user_panel`) over rail + sidebar, Discord type scale in `ui::ts` (16 px messages).
 - Context menus use `menu_item` / `menu_sep` / `menu_frame` (accent hover). Settings use `toggle_row` and `segment`.
+- Never call GetWindowText on our own process's windows: it sends WM_GETTEXT to other threads' hidden windows
+  (GPU drivers, wgpu) and can deadlock before the first frame (blank window). Use InternalGetWindowText.
+- Nothing slow may run before the first frame (firewall UAC, first ffmpeg run): background threads.
 - egui runs ONE pass per frame (`max_passes = 1`): its discard pass replayed clicks, toggling things twice.
 - Main-window fullscreen is done by hand (`ui::win_fullscreen`): winit's makes Windows draw a classic caption bar.
 - Downloads live in `data/cache` (2 GB, oldest first), reused across sessions when the size matches.
@@ -84,7 +89,7 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 
 ## Status (end of 2026-12-22)
 
-Published: v2.0.0, v2.1.0, v2.3.0 (2.2 was folded into 2.3), v2.3.1, v2.3.2. Protocol `VERSION` is 7.
+Published: v2.0.0, v2.1.0, v2.3.0 (2.2 was folded into 2.3), v2.3.1, v2.3.2, v2.3.3. Protocol `VERSION` is 7.
 2.3: Discord-fidelity redesign, SF Pro, Apple emoji, theme engine, tray voice indicator, fullscreen stage
 auto-hide, minimal remote-control notices, stream-sound echo guard (process loopback excludes diskurt; when it
 can't, stream sound stays off unless "Old Windows" full capture is enabled; shared sound is also ducked while
