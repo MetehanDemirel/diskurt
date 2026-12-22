@@ -1,0 +1,470 @@
+//! Left server rail (Home · your server · add), and Home: everyone you've met over Radmin
+//! (online or not, with their saved profile) and peer-to-peer direct messages.
+
+use super::*;
+use crate::peer::{Contact, Dm};
+use egui::{Align2, Rect};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Home,
+    Server,
+    Lobby,
+}
+
+fn ago(ts: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let d = now.saturating_sub(ts);
+    match d {
+        0..=119 => "just now".into(),
+        120..=3599 => format!("{} min ago", d / 60),
+        3600..=86_399 => format!("{} h ago", d / 3600),
+        _ => format!("{} days ago", d / 86_400),
+    }
+}
+
+fn contact_info(c: &Contact) -> crate::proto::UserInfo {
+    crate::proto::UserInfo {
+        id: (media::id_of(&c.profile.uid) % 997) as u16,
+        name: c.profile.name.clone(),
+        color: c.profile.color,
+        status: c.profile.status.clone(),
+        about: c.profile.about.clone(),
+        presence: c.profile.presence,
+        uid: c.profile.uid.clone(),
+        ..Default::default()
+    }
+}
+
+/// Server icon from its base64 PNG, cached per content.
+pub fn server_icon(ctx: &egui::Context, b64: &str) -> Option<egui::TextureHandle> {
+    let key = egui::Id::new(("server-icon", media::id_of(b64)));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return Some(t);
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let t = ctx.load_texture("server-icon", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, t.clone()));
+    Some(t)
+}
+
+impl App {
+    pub(super) fn rail(&mut self, ctx: &egui::Context) {
+        let unread = self.peer.total_unread();
+        let server = self.client.as_ref().map(|c| {
+            let ss = c.session.lock();
+            (ss.server_name(), ss.server.icon.clone(), ss.unread.values().sum::<u32>(), ss.mentions.values().sum::<u32>())
+        });
+        egui::SidePanel::left("rail").exact_width(68.0).resizable(false).frame(egui::Frame::new().fill(th().dock)).show(ctx, |ui| {
+            ui.add_space(10.0);
+            let item = |ui: &mut egui::Ui, sel: bool, tip: &str, draw: &dyn Fn(&egui::Painter, Rect, bool)| -> egui::Response {
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(68.0, 54.0), Sense::click());
+                let icon_r = Rect::from_center_size(r.center(), Vec2::splat(46.0));
+                let p = ui.painter();
+                if sel || resp.hovered() {
+                    let h = if sel { 36.0 } else { 18.0 };
+                    p.rect_filled(Rect::from_min_size(egui::pos2(r.left(), r.center().y - h / 2.0), Vec2::new(4.0, h)), 2.0, th().strong);
+                }
+                draw(p, icon_r, sel || resp.hovered());
+                resp.on_hover_text(tip)
+            };
+            // home
+            let ctx2 = ctx.clone();
+            let r = item(ui, self.mode == home::Mode::Home, "Direct messages & people", &|p, r, hot| {
+                p.rect_filled(r, if hot { 14.0 } else { 23.0 }, if hot { th().accent } else { th().active });
+                let tex = ctx2.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new("app-icon")));
+                if let Some(t) = tex {
+                    p.image(t.id(), r.shrink(9.0), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            });
+            if unread > 0 {
+                badge(ui.painter(), r.rect.center() + Vec2::new(16.0, 16.0), unread, RED);
+            }
+            if r.clicked() {
+                self.mode = home::Mode::Home;
+            }
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Separator::default().spacing(8.0).shrink(18.0));
+            });
+            if let Some((name, icon_b64, un, mn)) = &server {
+                let tex = icon_b64.as_deref().and_then(|b| server_icon(ctx, b));
+                let initials: String = name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
+                let r = item(ui, self.mode == home::Mode::Server, name, &|p, r, hot| {
+                    let round = if hot { 14.0 } else { 23.0 };
+                    match &tex {
+                        Some(t) => {
+                            p.rect_filled(r, round, th().active);
+                            p.image(t.id(), r.shrink(2.0), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        None => {
+                            p.rect_filled(r, round, if hot { th().accent } else { th().active });
+                            p.text(r.center(), Align2::CENTER_CENTER, &initials, FontId::new(15.0, FontFamily::Name("semibold".into())), th().strong);
+                        }
+                    }
+                });
+                if *mn > 0 {
+                    badge(ui.painter(), r.rect.center() + Vec2::new(16.0, 16.0), *mn, RED);
+                } else if *un > 0 && self.mode != home::Mode::Server {
+                    ui.painter().circle_filled(egui::pos2(r.rect.left() + 3.0, r.rect.center().y), 4.0, th().strong);
+                }
+                if r.clicked() {
+                    self.mode = home::Mode::Server;
+                }
+            }
+            let r = item(ui, self.mode == home::Mode::Lobby, if self.client.is_some() { "Join or host another server" } else { "Host or join a server" }, &|p, r, hot| {
+                p.rect_filled(r, if hot { 14.0 } else { 23.0 }, if hot { GREEN } else { th().active });
+                p.text(r.center(), Align2::CENTER_CENTER, ic::PLUS, FontId::new(20.0, FontFamily::Name("icons".into())), if hot { Color32::WHITE } else { GREEN });
+            });
+            if r.clicked() {
+                self.mode = home::Mode::Lobby;
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                ui.add_space(10.0);
+                if icon_btn(ui, ic::SETTINGS, th().muted, "Settings").clicked() {
+                    self.show_settings = true;
+                }
+            });
+        });
+    }
+
+    // ---------------- Home ----------------
+
+    pub(super) fn home(&mut self, ctx: &egui::Context) {
+        let contacts: Vec<Contact> = {
+            let mut v: Vec<Contact> = self.peer.contacts.lock().values().cloned().collect();
+            v.sort_by(|a, b| (b.unread > 0).cmp(&(a.unread > 0)).then(b.online.cmp(&a.online)).then(b.last_seen.cmp(&a.last_seen)));
+            v
+        };
+        let q = self.people_query.to_lowercase();
+        egui::SidePanel::left("dm-list").exact_width(250.0).resizable(false).frame(egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border))).show(ctx, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 }).show(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.people_query).hint_text("Find someone").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+            });
+            ui.add(egui::Separator::default().spacing(0.0));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let (r, resp) = session_ui::row(ui, self.dm_open.is_none(), 40.0);
+                    ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, ic::USERS, FontId::new(17.0, FontFamily::Name("icons".into())), th().muted);
+                    ui.painter().text(r.left_center() + Vec2::new(40.0, 0.0), Align2::LEFT_CENTER, "People", FontId::new(14.5, FontFamily::Name("semibold".into())), th().text);
+                    if resp.clicked() {
+                        self.dm_open = None;
+                    }
+                    ui.add_space(10.0);
+                    ui.label(semibold("DIRECT MESSAGES", 11.5).color(th().faint));
+                    let mut forget = None;
+                    for c in contacts.iter().filter(|c| q.is_empty() || c.profile.name.to_lowercase().contains(&q)) {
+                        let sel = self.dm_open.as_deref() == Some(c.profile.uid.as_str());
+                        let (r, resp) = session_ui::row(ui, sel, 44.0);
+                        let p = ui.painter();
+                        let info = contact_info(c);
+                        session_ui::draw_avatar(p, r.left_center() + Vec2::new(22.0, 0.0), 32.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().panel);
+                        let col = if c.online || sel { th().text } else { th().faint };
+                        let font = if c.unread > 0 { FontId::new(14.0, FontFamily::Name("semibold".into())) } else { FontId::proportional(14.0) };
+                        p.text(r.left_center() + Vec2::new(46.0, -8.0), Align2::LEFT_CENTER, &c.profile.name, font, if c.unread > 0 { th().strong } else { col });
+                        let sub = if c.online { if c.profile.status.is_empty() { "Online".to_string() } else { c.profile.status.clone() } } else { format!("Offline · {}", ago(c.last_seen)) };
+                        p.text(r.left_center() + Vec2::new(46.0, 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), th().faint);
+                        if c.unread > 0 {
+                            badge(p, r.right_center() - Vec2::new(16.0, 0.0), c.unread, RED);
+                        }
+                        if resp.clicked() {
+                            self.dm_open = Some(c.profile.uid.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Message").clicked() {
+                                self.dm_open = Some(c.profile.uid.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button(RichText::new("Remove from list").color(RED)).clicked() {
+                                forget = Some(c.profile.uid.clone());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                    if contacts.is_empty() {
+                        ui.label(RichText::new("People you meet in servers show up here, so you can message them any time.").small().color(th().faint));
+                    }
+                    if let Some(f) = forget {
+                        self.confirm = Some(Confirm::Forget(f));
+                    }
+                });
+            });
+        });
+        match self.dm_open.clone() {
+            Some(uid) => self.dm_view(ctx, &uid),
+            None => self.people_page(ctx, &contacts),
+        }
+    }
+
+    fn people_page(&mut self, ctx: &egui::Context, contacts: &[Contact]) {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg).inner_margin(egui::Margin { left: 28, right: 20, top: 20, bottom: 10 })).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(icon(ic::USERS, 20.0).color(th().faint));
+                ui.label(semibold("People", 20.0).color(th().strong));
+                let online = contacts.iter().filter(|c| c.online).count();
+                ui.label(RichText::new(format!("·  {online} online · {} known", contacts.len())).color(th().faint));
+            });
+            ui.label(RichText::new("Everyone you've been in a server with over Radmin. diskurt checks every 20 s who's online.").color(th().muted));
+            ui.add_space(12.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+                    for c in contacts {
+                        egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+                            ui.set_width(250.0);
+                            ui.horizontal(|ui| {
+                                let info = contact_info(c);
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                                session_ui::draw_avatar(ui.painter(), r.center(), 44.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().panel);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.label(semibold(&c.profile.name, 15.0).color(th().strong));
+                                    ui.label(RichText::new(if c.online { "Online".to_string() } else { format!("Last seen {}", ago(c.last_seen)) }).size(12.0).color(if c.online { GREEN } else { th().faint }));
+                                });
+                            });
+                            if !c.profile.status.is_empty() {
+                                ui.label(RichText::new(&c.profile.status).size(12.5).color(th().muted));
+                            }
+                            if !c.profile.about.is_empty() {
+                                ui.label(RichText::new(c.profile.about.chars().take(120).collect::<String>()).size(12.0).color(th().faint));
+                            }
+                            if !c.servers.is_empty() {
+                                ui.label(RichText::new(format!("Met in {}", c.servers.join(", "))).size(11.5).color(th().faint));
+                            }
+                            if ui.add(egui::Button::new(semibold("Message", 13.0).color(Color32::WHITE)).fill(th().accent)).clicked() {
+                                self.dm_open = Some(c.profile.uid.clone());
+                            }
+                        });
+                    }
+                });
+                if contacts.is_empty() {
+                    ui.add_space(30.0);
+                    ui.label(RichText::new("Nobody yet — join or host a server and the people there will be saved here.").color(th().muted));
+                }
+            });
+        });
+    }
+
+    fn dm_view(&mut self, ctx: &egui::Context, uid: &str) {
+        let Some(c) = self.peer.contacts.lock().get(uid).cloned() else {
+            self.dm_open = None;
+            return;
+        };
+        self.peer.mark_read(uid);
+        let msgs: Vec<Dm> = self.peer.history(uid);
+        let info = contact_info(&c);
+        let mut drop_files: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        drop_files.extend(std::mem::take(&mut self.pasted_files));
+        for p in drop_files {
+            if p.is_dir() {
+                self.packs.push(Pack { prog: crate::folder::pack(p.clone()), to: PackTarget::Dm(uid.to_string()), name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() });
+            } else if let Err(e) = self.peer.send(uid, String::new(), Some(p)) {
+                self.toast("Couldn't send", &e, RED);
+            }
+        }
+        let mut act: Option<chat::LinkAct> = None;
+        let mut view_img: Option<(std::path::PathBuf, String)> = None;
+        let mut play: Option<(std::path::PathBuf, String)> = None;
+        let mut retry = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
+                    session_ui::draw_avatar(ui.painter(), r.center(), 26.0, info.id, info.color, &info.name, false, Some(if c.online { GREEN } else { Color32::from_gray(110) }), th().bg);
+                    ui.label(semibold(&c.profile.name, 15.5).color(th().strong));
+                    ui.label(RichText::new(if c.online { "·  online".to_string() } else { format!("·  offline, last seen {} — messages are delivered when you're both online", ago(c.last_seen)) }).size(12.0).color(th().faint));
+                });
+            });
+            ui.add(egui::Separator::default().spacing(0.0));
+            let composer_h = 78.0;
+            egui::ScrollArea::vertical().max_height(ui.available_height() - composer_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                        session_ui::draw_avatar(ui.painter(), r.center(), 72.0, info.id, info.color, &info.name, false, None, th().bg);
+                        ui.label(semibold(&c.profile.name, 24.0).color(th().strong));
+                        ui.label(RichText::new(format!("This is the beginning of your direct messages with {}. They go straight to their PC over Radmin — no server in between.", c.profile.name)).color(th().muted));
+                    });
+                });
+                let max_w = (ui.available_width() - 90.0).min(560.0);
+                let mut prev: Option<&Dm> = None;
+                for m in &msgs {
+                    let grouped = prev.map(|p| p.mine == m.mine && m.ts.saturating_sub(p.ts) < 420).unwrap_or(false);
+                    prev = Some(m);
+                    if !grouped {
+                        ui.add_space(14.0);
+                    }
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(16.0);
+                        let (name, id, color) = if m.mine { (self.s.nickname.clone(), 1u16, self.s.color) } else { (c.profile.name.clone(), info.id, info.color) };
+                        if grouped {
+                            ui.add_space(40.0);
+                        } else {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                            session_ui::draw_avatar(ui.painter(), r.center(), 40.0, id, color, &name, false, None, th().bg);
+                        }
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - 20.0).min(900.0));
+                            if !grouped {
+                                ui.horizontal(|ui| {
+                                    ui.label(semibold(&name, 15.5).color(user_color(id, color).lerp_to_gamma(Color32::WHITE, 0.25)));
+                                    ui.label(RichText::new(session_ui::full_time(m.ts, self.s.clock24)).size(11.5).color(th().faint));
+                                });
+                            }
+                            if !m.text.is_empty() {
+                                chat::rich_text(ui, &m.text, "", false);
+                                if self.s.link_previews {
+                                    for url in crate::preview::links(&m.text) {
+                                        if let Some(a) = chat::link_preview(ui, &url, &mut self.media, max_w) {
+                                            act = Some(a);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(f) = &m.file {
+                                let kind = crate::files::kind(&f.name);
+                                let id = media::id_of(&f.path.to_string_lossy());
+                                let mut shown = false;
+                                if kind == "image" {
+                                    if let media::Media::Image { frames, size, start, total_ms } = self.media.get(ctx, id, &f.path, "image") {
+                                        let tex = media::frame_of(frames, *start, *total_ms, ctx);
+                                        let (w, h) = (size[0] as f32, size[1] as f32);
+                                        let k = (max_w / w).min(360.0 / h).min(1.0);
+                                        if ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::new(w * k, h * k)).corner_radius(8.0).sense(Sense::click())).clicked() {
+                                            view_img = Some((f.path.clone(), f.name.clone()));
+                                        }
+                                        shown = true;
+                                    }
+                                }
+                                if !shown {
+                                    egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(icon(if kind == "video" { ic::MONITOR } else { ic::FILE }, 22.0).color(th().accent));
+                                            ui.vertical(|ui| {
+                                                ui.label(semibold(&f.name, 13.5).color(th().text));
+                                                ui.label(RichText::new(human(f.size)).small().color(th().faint));
+                                            });
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if kind == "video" && ui.button("▶ Play").clicked() {
+                                                play = Some((f.path.clone(), f.name.clone()));
+                                            }
+                                            if ui.button("Open").clicked() {
+                                                media::open_with_default(&f.path);
+                                            }
+                                            if ui.button("Show in folder").clicked() {
+                                                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", f.path.display())).spawn();
+                                            }
+                                            if ui.button("Save as…").clicked() {
+                                                if let Some(dst) = rfd::FileDialog::new().set_file_name(&f.name).save_file() {
+                                                    let _ = std::fs::copy(&f.path, dst);
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
+                            }
+                            if m.mine {
+                                match m.state {
+                                    0 => {
+                                        ui.label(RichText::new("sending…").size(11.0).color(th().faint));
+                                    }
+                                    2 => {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new("not delivered — they're offline or unreachable").size(11.0).color(RED));
+                                            if ui.small_button("Retry").clicked() {
+                                                retry = Some(m.id);
+                                            }
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        });
+                    });
+                }
+                ui.add_space(14.0);
+            });
+            // composer
+            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 8 }).show(ui, |ui| {
+                for pk in self.packs.iter().filter(|p| p.to == PackTarget::Dm(uid.to_string())) {
+                    ui.add(egui::ProgressBar::new(pk.prog.frac()).text(format!("Packing folder {}…", pk.name)).desired_width(ui.available_width()));
+                }
+                let mut send = false;
+                ui.set_max_width(980.0);
+            egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if icon_btn(ui, ic::PAPERCLIP, th().muted, "Send a file (up to 50 MB)").clicked() {
+                            if let Some(list) = rfd::FileDialog::new().pick_files() {
+                                for p in list {
+                                    if let Err(e) = self.peer.send(uid, String::new(), Some(p)) {
+                                        self.toasts.push(("Couldn't send".into(), e, Instant::now(), RED));
+                                    }
+                                }
+                            }
+                        }
+                        let w = (ui.available_width() - 86.0).min(860.0);
+                        let (r, enter) = chat::composer_edit(ui, egui::Id::new("dm-composer"), &mut self.dm_input, &format!("Message @{}", c.profile.name), w);
+                        if self.focus_composer {
+                            r.request_focus();
+                            self.focus_composer = false;
+                        }
+                        send |= enter;
+                        let open = self.emoji_open == Some(emoji::Target::Dm);
+                        let er = icon_btn(ui, ic::SMILE, if open { th().text } else { th().muted }, "Emoji & GIFs");
+                        if er.clicked() {
+                            self.emoji_open = if open { None } else { Some(emoji::Target::Dm) };
+                        }
+                        if open {
+                            if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-360.0, -440.0)) {
+                                self.dm_input.push_str(&e);
+                            }
+                        }
+                        if icon_btn(ui, ic::SEND, if self.dm_input.trim().is_empty() { th().faint } else { th().accent }, "Send (Enter)").clicked() {
+                            send = true;
+                        }
+                    });
+                });
+                if let Some(g) = self.gif_url.take() {
+                    let _ = self.peer.send(uid, g, None);
+                }
+                if send {
+                    let t = emoji::replace_shortcodes(self.dm_input.trim());
+                    self.dm_input.clear();
+                    if !t.is_empty() {
+                        let _ = self.peer.send(uid, t, None);
+                    }
+                    self.emoji_open = None;
+                }
+            });
+        });
+        if let Some(id) = retry {
+            self.peer.retry(uid, id);
+        }
+        if let Some((p, n)) = view_img {
+            self.viewer = Some((media::id_of(&p.to_string_lossy()), p, n));
+        }
+        if let Some((p, n)) = play {
+            self.play_file(ctx, p, n);
+        }
+        match act {
+            Some(chat::LinkAct::ViewImage(p, n)) => self.viewer = Some((media::id_of(&p.to_string_lossy()), p, n)),
+            Some(chat::LinkAct::PlayVideo(u)) => self.play_url(ctx, u),
+            None => {}
+        }
+    }
+}
+
+pub fn badge(p: &egui::Painter, c: egui::Pos2, n: u32, bg: Color32) {
+    let txt = if n > 99 { "99+".to_string() } else { n.to_string() };
+    let w = if txt.len() > 1 { 9.0 + txt.len() as f32 * 3.5 } else { 9.0 };
+    p.rect_filled(Rect::from_center_size(c, Vec2::new(w * 2.0, 18.0)), 9.0, bg);
+    p.text(c, Align2::CENTER_CENTER, txt, FontId::new(11.0, FontFamily::Name("semibold".into())), Color32::WHITE);
+}

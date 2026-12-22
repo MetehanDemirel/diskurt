@@ -103,6 +103,15 @@ pub struct Settings {
     pub show_stats: bool,
     pub high_priority: bool,
     pub firewall_path: String,
+
+    // ---- identity / chat extras ----
+    /// stable random id for contacts, DMs and saved roles
+    pub uid: String,
+    pub dm_port: u16,
+    pub klipy_key: String,
+    pub link_previews: bool,
+    /// stop decoding your own stream preview while diskurt isn't focused
+    pub pause_own_preview: bool,
 }
 
 impl Default for Settings {
@@ -195,6 +204,12 @@ impl Default for Settings {
             show_stats: true,
             high_priority: true,
             firewall_path: String::new(),
+
+            uid: String::new(),
+            dm_port: 47810,
+            klipy_key: String::new(),
+            link_previews: true,
+            pause_own_preview: true,
         }
     }
 }
@@ -206,16 +221,46 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// `%LOCALAPPDATA%\diskurt`, where the launcher installs everything.
+pub fn install_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("diskurt")
+}
+
+/// Settings, contacts, DMs, the hosted server and the GIF library.
+pub fn data_dir() -> PathBuf {
+    let d = install_dir().join("data");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn sub_dir(name: &str) -> PathBuf {
+    let d = data_dir().join(name);
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// The user's Downloads folder.
+pub fn downloads_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Downloads")).filter(|p| p.exists()).unwrap_or_else(|| data_dir().join("downloads"))
+}
+
 fn path() -> PathBuf {
-    exe_dir().join("diskurt-settings.json")
+    data_dir().join("settings.json")
 }
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read(path())
+        // older portable builds kept settings next to the exe
+        let legacy = exe_dir().join("diskurt-settings.json");
+        let mut s: Settings = std::fs::read(path())
+            .or_else(|_| std::fs::read(&legacy))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if s.uid.is_empty() {
+            s.uid = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
+        }
+        s
     }
 
     pub fn save(&self) {

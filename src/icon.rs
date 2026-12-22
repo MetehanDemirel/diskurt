@@ -13,8 +13,8 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
     let ear_l = [p(0.33, 0.37), p(0.36, 0.22), p(0.45, 0.33)];
     let ear_r = [p(0.67, 0.37), p(0.64, 0.22), p(0.55, 0.33)];
     let face = [p(0.33, 0.36), p(0.67, 0.36), p(0.64, 0.50), p(0.50, 0.66), p(0.36, 0.50)];
-    let eye = |x: f32, y: f32| [p(x - 0.035, 0.44), p(x + 0.035, 0.44), p(x, 0.47)];
-    let (eye_l, eye_r) = (eye(0.43, 0.0), eye(0.57, 0.0));
+    let eye = |x: f32| [p(x - 0.035, 0.44), p(x + 0.035, 0.44), p(x, 0.47)];
+    let (eye_l, eye_r) = (eye(0.43), eye(0.57));
     let nose = [p(0.47, 0.57), p(0.53, 0.57), p(0.50, 0.61)];
     let rbox = |fx: f32, fy: f32, cx: f32, cy: f32, hw: f32, hh: f32, rr: f32| {
         let qx = (fx - cx).abs() - (hw - rr);

@@ -5,6 +5,7 @@
 //!   DISKURT_PASSWORD  password everyone uses to join (empty = open)
 //!   DISKURT_ADMIN_KEY joining with this as the password makes you the owner
 //!   DISKURT_QUEUE     video frames buffered per viewer (default 30)
+//!   DISKURT_DATA      where channels, history and files are saved (default ./diskurt-data)
 
 #[path = "../../src/proto.rs"]
 mod proto;
@@ -25,7 +26,9 @@ fn main() -> anyhow::Result<()> {
     if admin.is_empty() {
         eprintln!("warning: DISKURT_ADMIN_KEY not set - the first person to join becomes owner");
     }
-    let _srv = server::start(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port, password, Some(admin), queue, true)?;
+    let data = std::path::PathBuf::from(env("DISKURT_DATA", "diskurt-data"));
+    std::fs::create_dir_all(&data)?;
+    let _srv = server::start(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port, password, Some(admin), queue, true, data)?;
     println!("diskurt-relay listening on 0.0.0.0:{port} (tcp+udp), protocol v{}", proto::VERSION);
     loop {
         std::thread::park();

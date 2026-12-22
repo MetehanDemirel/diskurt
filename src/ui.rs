@@ -8,9 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod chat;
+mod dialogs;
 mod emoji;
+mod home;
 mod media;
 mod session_ui;
+mod viewers;
+use dialogs::Confirm;
 pub use session_ui::View;
 
 // ---------- theme ----------
@@ -268,6 +273,7 @@ enum Tab {
     Notifications,
     Keybinds,
     Network,
+    Chat,
     Dev,
 }
 
@@ -280,6 +286,56 @@ enum Binding {
 
 /// Tray events are handled off the UI thread so they work while the window is hidden.
 static QUIT: AtomicBool = AtomicBool::new(false);
+
+fn main_hwnd() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let title: Vec<u16> = "diskurt".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
+}
+
+/// Bring the main window back with plain Win32 calls: while it's hidden egui doesn't run,
+/// so viewport commands alone would sit in the queue until something else wakes it.
+fn show_main(ctx: &egui::Context) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    let h = main_hwnd();
+    if !h.is_null() {
+        unsafe {
+            ShowWindow(h, SW_SHOW);
+            ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+        }
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+/// Borderless windows lose the taskbar's minimize/restore unless they carry these styles.
+fn fix_window_styles() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU};
+    let h = main_hwnd();
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        let st = GetWindowLongPtrW(h, GWL_STYLE);
+        SetWindowLongPtrW(h, GWL_STYLE, st | (WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU) as isize);
+    }
+}
+
+#[derive(PartialEq, Clone)]
+pub enum PackTarget {
+    Channel(u32),
+    Dm(String),
+}
+
+/// A dropped folder being packed before it's sent.
+pub struct Pack {
+    pub prog: Arc<crate::folder::Progress>,
+    pub to: PackTarget,
+    pub name: String,
+}
 
 pub struct App {
     s: Settings,
@@ -310,7 +366,7 @@ pub struct App {
     profile_card: Option<(u16, egui::Pos2)>,
     emoji_open: Option<emoji::Target>,
     collapsed: HashSet<bool>,
-    sent_profile: (String, u32, String, String),
+    sent_profile: (String, u32, String, String, u8),
     _tray: Option<tray_icon::TrayIcon>,
     browser: Option<crate::discovery::Browser>,
     advertiser: Option<crate::discovery::Advertiser>,
@@ -322,7 +378,44 @@ pub struct App {
     toasts: Vec<(String, String, Instant, Color32)>,
     media: media::MediaStore,
     viewer: Option<(u64, std::path::PathBuf, String)>,
+    viewer_zoom: Option<(f32, Vec2)>,
     gif_send: Option<std::path::PathBuf>,
+    /// online GIF picked in the picker; sent as its link
+    gif_url: Option<String>,
+    gif_search: Arc<parking_lot::Mutex<crate::gifs::Search>>,
+    gif_query: String,
+    emoji_cat: usize,
+    emoji_query: String,
+    peer: Arc<crate::peer::PeerService>,
+    mode: home::Mode,
+    dm_open: Option<String>,
+    dm_input: String,
+    people_query: String,
+    confirm: Option<Confirm>,
+    channel_edit: Option<dialogs::ChannelEdit>,
+    server_edit: Option<dialogs::ServerEdit>,
+    wizard: Option<dialogs::Wizard>,
+    player: Option<viewers::PlayerView>,
+    popped: HashSet<u16>,
+    remote_hidden: bool,
+    /// my own stream preview is paused while diskurt is in the background
+    self_paused: bool,
+    packs: Vec<Pack>,
+    unzips: Vec<(Arc<crate::folder::Progress>, String)>,
+    pasted_files: Vec<std::path::PathBuf>,
+    focus_composer: bool,
+    paste_down: bool,
+    styled: bool,
+    last_seen_sync: Instant,
+    msg_search: Option<String>,
+    show_pins: bool,
+    jump_to: Option<u64>,
+    /// (channel, first unread message id) for the "new messages" line
+    new_line: Option<(u32, u64)>,
+    control_last: (Instant, Option<(f32, f32)>, egui::Modifiers),
+    server_edit_req: bool,
+    /// message being forwarded: (text, local file)
+    forward: Option<(String, Option<std::path::PathBuf>)>,
 }
 
 fn list_ips() -> Vec<(String, Ipv4Addr)> {
@@ -384,7 +477,8 @@ fn autostart_set(on: bool) {
     let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     let mut c = std::process::Command::new("reg");
     if on {
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+        let launcher = crate::settings::install_dir().join("launcher.exe");
+        let exe = if launcher.exists() { launcher.to_string_lossy().to_string() } else { std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default() };
         c.args(["add", key, "/v", "diskurt", "/t", "REG_SZ", "/d", &format!("\"{exe}\" --tray"), "/f"]);
     } else {
         c.args(["delete", key, "/v", "diskurt", "/f"]);
@@ -403,21 +497,21 @@ fn make_tray(ctx: &egui::Context) -> Option<tray_icon::TrayIcon> {
     let tray = TrayIconBuilder::new().with_icon(icon).with_tooltip("diskurt").with_menu(Box::new(menu)).build().ok()?;
     let show = {
         let ctx = ctx.clone();
-        move || {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.request_repaint();
-        }
+        move || show_main(&ctx)
     };
     {
         let (show, ctx) = (show.clone(), ctx.clone());
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
             if e.id.0 == "quit" {
                 QUIT.store(true, Ordering::SeqCst);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                show_main(&ctx);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 ctx.request_repaint();
+                // if the event loop is still asleep, don't leave a zombie in the tray
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    std::process::exit(0);
+                });
             } else {
                 show();
             }
@@ -448,6 +542,12 @@ impl App {
         }
         let ffmpeg_ok = video::ffmpeg_available(&s);
         s.save();
+        let bind_ip: IpAddr = s.bind_ip.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let peer = crate::peer::PeerService::start(bind_ip, s.dm_port, crate::peer::Profile { uid: s.uid.clone(), name: s.nickname.clone(), color: s.color, status: s.status.clone(), about: s.about.clone(), presence: s.presence, dm_port: 0 });
+        peer.set_ctx(&cc.egui_ctx);
+        emoji::init(&cc.egui_ctx);
+        let icon_tex = cc.egui_ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::icon::icon_rgba(128)), egui::TextureOptions::LINEAR);
+        cc.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("app-icon"), icon_tex));
         let mut app = Self {
             saved: s.clone(),
             ips,
@@ -488,7 +588,40 @@ impl App {
             toasts: Vec::new(),
             media: Default::default(),
             viewer: None,
+            viewer_zoom: None,
             gif_send: None,
+            gif_url: None,
+            gif_search: Default::default(),
+            gif_query: String::new(),
+            emoji_cat: 0,
+            emoji_query: String::new(),
+            peer,
+            mode: home::Mode::Lobby,
+            dm_open: None,
+            dm_input: String::new(),
+            people_query: String::new(),
+            confirm: None,
+            channel_edit: None,
+            server_edit: None,
+            wizard: None,
+            player: None,
+            popped: HashSet::new(),
+            remote_hidden: false,
+            self_paused: false,
+            packs: Vec::new(),
+            unzips: Vec::new(),
+            pasted_files: Vec::new(),
+            focus_composer: false,
+            paste_down: false,
+            styled: false,
+            last_seen_sync: Instant::now(),
+            msg_search: None,
+            show_pins: false,
+            jump_to: None,
+            new_line: None,
+            control_last: (Instant::now(), None, egui::Modifiers::NONE),
+            server_edit_req: false,
+            forward: None,
             s,
         };
         if app.s.auto_host {
@@ -520,13 +653,14 @@ impl App {
         }
         let mut last_err = String::new();
         for port in self.s.port..self.s.port.saturating_add(crate::proto::PORT_RANGE) {
-            match server::start(bind, port, self.s.password.clone(), None, self.s.video_queue_frames, self.s.tcp_nodelay) {
+            match server::start(bind, port, self.s.password.clone(), None, self.s.video_queue_frames, self.s.tcp_nodelay, crate::settings::sub_dir("server")) {
                 Ok(srv) => {
                     let addr = if bind.is_unspecified() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port) } else { srv.addr };
                     let names = srv.names_fn();
+                    let server_name = srv.name_fn();
                     let (instance, pw): (u64, bool) = (rand::random(), !self.s.password.is_empty());
                     let host_name = self.s.nickname.clone();
-                    self.advertiser = Some(crate::discovery::advertise(move || crate::discovery::make_beacon(instance, host_name.clone(), port, pw, names())));
+                    self.advertiser = Some(crate::discovery::advertise(move || crate::discovery::make_beacon(instance, host_name.clone(), server_name(), port, pw, names())));
                     self.server = Some(srv);
                     self.join_addr(ctx, addr);
                     return;
@@ -564,19 +698,14 @@ impl App {
     }
 
     fn join_addr(&mut self, ctx: &egui::Context, addr: SocketAddr) {
-        match Client::connect(&self.s, self.bind(), addr, ctx.clone()) {
+        match Client::connect(&self.s, self.bind(), addr, self.peer.port, ctx.clone()) {
             Ok(c) => {
                 c.set_profile(&self.s);
-                self.sent_profile = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone());
-                // drop straight into the first voice room, like walking into a party
-                let (first_text, first_voice) = {
-                    let ss = c.session.lock();
-                    (ss.channels.iter().find(|c| !c.voice).map(|c| c.id), ss.channels.iter().find(|c| c.voice).map(|c| c.id))
-                };
-                if let Some(v) = first_voice {
-                    c.join_voice(Some(v));
-                }
+                self.sent_profile = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence);
+                // land in the first text channel; voice is joined only when you click a voice channel
+                let first_text = c.session.lock().channels.iter().find(|c| !c.voice).map(|c| c.id);
                 self.view = View::Text(first_text.unwrap_or(1));
+                self.mode = home::Mode::Server;
                 self.client = Some(c);
                 self.error = None;
                 self.muted = false;
@@ -599,6 +728,16 @@ impl App {
         self.profile_card = None;
         self.reply_to = None;
         self.editing = None;
+        self.popped.clear();
+        self.self_paused = false;
+        self.channel_edit = None;
+        self.server_edit = None;
+        self.msg_search = None;
+        self.show_pins = false;
+        self.new_line = None;
+        if self.mode == home::Mode::Server {
+            self.mode = home::Mode::Lobby;
+        }
     }
 
     fn push_live(&self) {
@@ -622,7 +761,7 @@ impl App {
                 ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::splat(72.0)));
                 ui.add_space(8.0);
                 ui.label(semibold("diskurt", 34.0).color(th().strong));
-                ui.label(RichText::new("voice · screen share · files — over Radmin or your LAN").color(th().muted));
+                ui.label(RichText::new("voice · screen share · chat · files — over Radmin or your LAN").color(th().muted));
                 ui.add_space(22.0);
                 egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(12.0).inner_margin(24.0).show(ui, |ui| {
                     ui.set_width(420.0);
@@ -638,8 +777,22 @@ impl App {
                         });
                         ui.add_space(16.0);
                         let wide = |t: &str, fill: Color32| egui::Button::new(semibold(t, 15.0).color(Color32::WHITE)).fill(fill).corner_radius(8.0).min_size(Vec2::new(372.0, 40.0));
-                        if ui.add(wide("Host a session", th().accent)).on_hover_text("Friends join your IP shown above").clicked() {
-                            self.host(ctx);
+                        let busy = self.client.as_ref().map(|c| c.session.lock().server_name());
+                        if let Some(name) = &busy {
+                            egui::Frame::new().fill(th().accent.gamma_multiply(0.15)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("You're in {name}. Leave it to host or join another.")).color(th().text));
+                                    if ui.add(egui::Button::new(RichText::new(if self.server.is_some() { "Close server" } else { "Leave" }).color(Color32::WHITE)).fill(RED.gamma_multiply(0.8))).clicked() {
+                                        self.confirm = Some(Confirm::Leave);
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+                        }
+                        let has_server = crate::server::has_data(&crate::settings::sub_dir("server"));
+                        if ui.add_enabled(busy.is_none(), wide(if has_server { "Host my server" } else { "Create & host a server" }, th().accent)).on_hover_text("Friends on your Radmin network see it and join with one click").clicked() {
+                            self.start_hosting(ctx);
                         }
                         ui.add_space(18.0);
                         section(ui, "SESSIONS ON YOUR NETWORK");
@@ -663,7 +816,7 @@ impl App {
                                     session_ui::draw_avatar(ui.painter(), r.center(), 36.0, (b.instance % 997) as u16, 0, &b.host, false, Some(GREEN), th().bg);
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(semibold(format!("{}'s server", b.host), 14.5).color(th().strong));
+                                            ui.label(semibold(if b.name.is_empty() { format!("{}'s server", b.host) } else { b.name.clone() }, 14.5).color(th().strong));
                                             if b.password {
                                                 ui.label(icon(ic::SHIELD, 12.0).color(th().faint)).on_hover_text("Password protected — type it in the password box above");
                                             }
@@ -674,7 +827,7 @@ impl App {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let ok = b.version == crate::proto::VERSION;
                                         let btn = egui::Button::new(semibold(if ok { "Join" } else { "Update needed" }, 14.0).color(Color32::WHITE)).fill(if ok { Color32::from_rgb(0x16, 0xa3, 0x4a) } else { th().active }).corner_radius(8.0).min_size(Vec2::new(80.0, 32.0));
-                                        if ui.add_enabled(ok, btn).on_disabled_hover_text("They run a different diskurt version").clicked() {
+                                        if ui.add_enabled(ok && busy.is_none(), btn).on_disabled_hover_text(if ok { "Leave your current server first" } else { "One of you needs to restart diskurt to update" }).clicked() {
                                             join = Some(f.addr);
                                         }
                                     });
@@ -693,8 +846,8 @@ impl App {
                         if self.show_manual {
                             ui.horizontal(|ui| {
                                 let r = ui.add(egui::TextEdit::singleline(&mut self.s.host_addr).hint_text("their IP, e.g. 26.12.34.56").desired_width(270.0).margin(Vec2::new(10.0, 8.0)));
-                                let go = ui.add(egui::Button::new(semibold("Join", 14.0).color(Color32::WHITE)).fill(th().active).corner_radius(8.0).min_size(Vec2::new(90.0, 34.0))).clicked();
-                                if go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                                let go = ui.add_enabled(busy.is_none(), egui::Button::new(semibold("Join", 14.0).color(Color32::WHITE)).fill(th().active).corner_radius(8.0).min_size(Vec2::new(90.0, 34.0))).clicked();
+                                if busy.is_none() && (go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
                                     self.join_text(ctx);
                                 }
                             });
@@ -726,14 +879,20 @@ impl App {
     fn title_bar(&mut self, ctx: &egui::Context) {
         let t = th();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let context = self.client.as_ref().map(|c| {
-            let ss = c.session.lock();
-            let host = ss.users.values().find(|u| u.host).map(|u| u.name.clone()).unwrap_or_default();
-            let ch = match self.view {
-                View::Text(id) | View::Voice(id) => ss.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default(),
-            };
-            format!("{host}'s server  ·  {ch}")
-        });
+        let context = match self.mode {
+            home::Mode::Home => Some(match &self.dm_open {
+                Some(uid) => format!("@{}", self.peer.contacts.lock().get(uid).map(|c| c.profile.name.clone()).unwrap_or_default()),
+                None => "People".to_string(),
+            }),
+            home::Mode::Server => self.client.as_ref().map(|c| {
+                let ss = c.session.lock();
+                let ch = match self.view {
+                    View::Text(id) | View::Voice(id) => ss.channels.iter().find(|c| c.id == id).map(|c| c.name.clone()).unwrap_or_default(),
+                };
+                format!("{}  ·  {ch}", ss.server_name())
+            }),
+            home::Mode::Lobby => None,
+        };
         egui::TopBottomPanel::top("titlebar").exact_height(30.0).frame(egui::Frame::new().fill(t.dock)).show_separator_line(false).show(ctx, |ui| {
             let full = ui.max_rect();
             let drag = ui.interact(full, egui::Id::new("titlebar-drag"), Sense::click_and_drag());
@@ -851,6 +1010,7 @@ impl App {
             item(ui, Tab::Voice, ic::MIC, "Voice & Audio");
             item(ui, Tab::Keybinds, ic::KEYBOARD, "Keybinds");
             item(ui, Tab::Notifications, ic::BELL, "Notifications");
+            item(ui, Tab::Chat, ic::SMILE, "Chat & Media");
             ui.add_space(12.0);
             ui.label(semibold("APP SETTINGS", 11.0).color(th().faint));
             item(ui, Tab::Screen, ic::MONITOR, "Screen Share");
@@ -870,6 +1030,7 @@ impl App {
                     Tab::Notifications => "Notifications",
                     Tab::Keybinds => "Keybinds",
                     Tab::Network => "Connection & Startup",
+                    Tab::Chat => "Chat & Media",
                     Tab::Dev => "Developer",
                 };
                 ui.label(semibold(title, 22.0).color(th().strong));
@@ -893,6 +1054,7 @@ impl App {
                     Tab::Notifications => self.tab_notifications(ui),
                     Tab::Keybinds => self.tab_keybinds(ui),
                     Tab::Network => self.tab_network(ui),
+                    Tab::Chat => self.tab_chat(ui),
                     Tab::Dev => self.tab_dev(ui),
                 }
                 ui.add_space(30.0);
@@ -964,6 +1126,7 @@ impl App {
                 joined: 0,
                 role: 0,
                 presence: self.s.presence,
+                ..Default::default()
             };
             ui.vertical(|ui| {
                 section(ui, "PREVIEW");
@@ -1322,7 +1485,7 @@ impl App {
             section(ui, "SOUNDS");
             ui.add(egui::Slider::new(&mut s.sfx_volume, 0.0..=1.0).text("sound volume").custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             ui.add_space(6.0);
-            let mut row = |ui: &mut egui::Ui, v: &mut bool, label: &str, sfx: audio::Sfx| {
+            let row = |ui: &mut egui::Ui, v: &mut bool, label: &str, sfx: audio::Sfx| {
                 ui.horizontal(|ui| {
                     ui.checkbox(v, label);
                     if let Some(sh) = &shared {
@@ -1339,6 +1502,38 @@ impl App {
             if shared.is_none() {
                 ui.label(RichText::new("Join a session to test sounds.").small().color(th().faint));
             }
+        });
+    }
+
+    fn tab_chat(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        card(ui, |ui| {
+            section(ui, "LINKS & MEDIA");
+            ui.checkbox(&mut s.link_previews, "Show link previews (pictures, videos and page cards under links)");
+            ui.label(RichText::new("Previews are fetched by your own PC when a link appears.").small().color(th().faint));
+            ui.add_space(6.0);
+            ui.checkbox(&mut s.pause_own_preview, "Pause my own stream preview while diskurt is in the background (saves GPU/CPU)");
+        });
+        card(ui, |ui| {
+            section(ui, "GIF SEARCH (KLIPY)");
+            ui.label(RichText::new("Online GIF search uses KLIPY. Get a free API key at klipy.com → Developers, then paste it here. Your own GIF library works without it.").color(th().muted));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.klipy_key).password(true).hint_text("KLIPY API key").desired_width(360.0));
+                if ui.button("Get a key").clicked() {
+                    crate::net::open_url("https://klipy.com/developers");
+                }
+            });
+        });
+        card(ui, |ui| {
+            section(ui, "STORAGE");
+            ui.horizontal(|ui| {
+                if ui.button("Open data folder").on_hover_text("Settings, contacts, DMs and your hosted server").clicked() {
+                    let _ = std::process::Command::new("explorer").arg(crate::settings::data_dir()).spawn();
+                }
+                if ui.button("Open GIF library").clicked() {
+                    let _ = std::process::Command::new("explorer").arg(crate::settings::sub_dir("gifs")).spawn();
+                }
+            });
         });
     }
 
@@ -1472,7 +1667,7 @@ impl App {
         });
         card(ui, |ui| {
             section(ui, "STARTUP & BACKGROUND");
-            ui.checkbox(&mut self.s.close_to_tray, "Closing the window keeps diskurt running in the tray");
+            ui.checkbox(&mut self.s.close_to_tray, "Closing the window keeps diskurt running in the tray (tray icon → Quit to exit)");
             let before = self.s.autostart;
             ui.checkbox(&mut self.s.autostart, "Start with Windows (in the tray)");
             if before != self.s.autostart {
@@ -1640,17 +1835,138 @@ pub fn transfer_row(ui: &mut egui::Ui, t: &crate::files::Transfer) {
     }
 }
 
+impl App {
+    /// Things that happen whatever page is open: Ctrl+V of files/images, folder packing,
+    /// unpacked folders, DM notifications, server settings requests.
+    fn background_work(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        // Ctrl+V: files and screenshots (text is handled by the focused text box)
+        let down = focused && audio::key_down(0x11) && audio::key_down(0x56);
+        if down && !self.paste_down && self.player.is_none() && self.viewer.is_none() {
+            match crate::clipboard::read() {
+                Some(crate::clipboard::Pasted::Files(f)) => self.pasted_files.extend(f),
+                Some(crate::clipboard::Pasted::Image(p)) => self.pasted_files.push(p),
+                None => {
+                    // plain text pasted while nothing has focus goes into the message box
+                    let text = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
+                    if let Some(t) = text.filter(|_| ctx.memory(|m| m.focused().is_none())) {
+                        if self.mode == home::Mode::Home && self.dm_open.is_some() {
+                            self.dm_input.push_str(&t);
+                        } else {
+                            self.chat_input.push_str(&t);
+                        }
+                        self.focus_composer = true;
+                    }
+                }
+            }
+            // pasted files only make sense in a conversation
+            let in_chat = (self.mode == home::Mode::Home && self.dm_open.is_some()) || (self.mode == home::Mode::Server && matches!(self.view, View::Text(_)));
+            if !in_chat && !self.pasted_files.is_empty() {
+                self.pasted_files.clear();
+                self.toast("Nothing to paste into", "Open a text channel or a DM, then press Ctrl+V.", YELLOW);
+            }
+        }
+        self.paste_down = down;
+        // finished folder packs → send
+        let mut i = 0;
+        while i < self.packs.len() {
+            if !self.packs[i].prog.finished.load(Ordering::SeqCst) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                i += 1;
+                continue;
+            }
+            let pk = self.packs.remove(i);
+            let res = pk.prog.result.lock().take();
+            let err = pk.prog.error.lock().take();
+            match (res, pk.to) {
+                (Some(path), PackTarget::Channel(cid)) => {
+                    let folder = path.extension().map(|e| e == "7z").unwrap_or(false);
+                    if let Some(c) = &self.client {
+                        c.share(cid, path, &self.s, folder);
+                    }
+                }
+                (Some(path), PackTarget::Dm(uid)) => {
+                    if let Err(e) = self.peer.send(&uid, String::new(), Some(path)) {
+                        self.toast("Couldn't send the folder", &e, RED);
+                    }
+                }
+                (None, _) => {
+                    if err.as_deref() != Some("cancelled") {
+                        self.toast("Couldn't pack the folder", &err.unwrap_or_default(), RED);
+                    }
+                }
+            }
+        }
+        // finished .7z → .zip conversions
+        let mut j = 0;
+        while j < self.unzips.len() {
+            if !self.unzips[j].0.finished.load(Ordering::SeqCst) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                j += 1;
+                continue;
+            }
+            let (p, name) = self.unzips.remove(j);
+            let res = p.result.lock().take();
+            match res {
+                Some(zip) => {
+                    self.toast("Folder saved", &format!("{} is in your Downloads", zip.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(name)), GREEN);
+                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", zip.display())).spawn();
+                }
+                None => {
+                    let e = p.error.lock().clone().unwrap_or_default();
+                    self.toast("Couldn't save the folder", &e, RED);
+                }
+            }
+        }
+        // direct messages
+        let inbox: Vec<(String, String, String)> = std::mem::take(&mut *self.peer.inbox.lock());
+        for (uid, name, text) in inbox {
+            let looking = focused && self.mode == home::Mode::Home && self.dm_open.as_deref() == Some(uid.as_str());
+            if looking {
+                self.peer.mark_read(&uid);
+                continue;
+            }
+            if self.s.presence != 2 && self.s.notify_mode != "none" {
+                self.toast(&format!("{name}  ·  direct message"), &text, th().accent);
+                if let Some(a) = self.client.as_ref().and_then(|c| c.audio.as_ref()) {
+                    if self.s.sfx_mention {
+                        a.shared.play(audio::Sfx::Mention);
+                    }
+                }
+                if !focused && self.s.flash_taskbar {
+                    session_ui::flash_taskbar();
+                }
+            }
+        }
+        if self.server_edit_req {
+            self.server_edit_req = false;
+            self.open_server_settings();
+        }
+        // local GIF picked while in a DM
+        if self.mode == home::Mode::Home {
+            if let (Some(g), Some(uid)) = (self.gif_send.take(), self.dm_open.clone()) {
+                let _ = self.peer.send(&uid, String::new(), Some(g));
+            }
+        }
+    }
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [th().bg.r() as f32 / 255.0, th().bg.g() as f32 / 255.0, th().bg.b() as f32 / 255.0, 1.0]
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.styled {
+            fix_window_styles();
+            self.styled = true;
+        }
         // close button → tray (unless quitting from the tray menu)
         if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && !QUIT.load(Ordering::SeqCst) && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        self.background_work(ctx);
         // zoom: settings slider and Ctrl +/-/0 both work, and the result is remembered
         if (self.s.ui_scale - self.applied_zoom).abs() > 0.001 {
             ctx.set_zoom_factor(self.s.ui_scale.clamp(0.5, 3.0));
@@ -1686,22 +2002,42 @@ impl eframe::App for App {
             }
             c.session.lock().focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         }
+        if self.mode == home::Mode::Server && self.client.is_none() {
+            self.mode = home::Mode::Lobby;
+        }
         if self.show_settings {
             self.settings_page(ctx);
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        } else if self.client.is_some() {
-            self.session(ctx);
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else {
-            self.lobby(ctx);
+            let fullscreen_stage = self.fullscreen && self.mode == home::Mode::Server;
+            if !fullscreen_stage {
+                self.rail(ctx);
+            }
+            match self.mode {
+                home::Mode::Home => self.home(ctx),
+                home::Mode::Server => self.session(ctx),
+                home::Mode::Lobby => self.lobby(ctx),
+            }
+            if self.client.is_some() && self.mode != home::Mode::Server {
+                // keep the session ticking (disconnect detection, notifications) while looking elsewhere
+                self.session_background(ctx);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(if self.client.is_some() { 100 } else { 500 }));
         }
+        self.dialogs(ctx);
+        self.image_viewer(ctx);
+        self.video_player(ctx);
+        self.popouts(ctx);
+        self.remote_overlay(ctx);
+        self.draw_toasts(ctx);
         if self.s != self.saved && self.last_save.elapsed().as_secs_f32() > 0.5 {
             self.push_live();
-            let prof = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone());
+            let prof = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence);
             if prof != self.sent_profile && !self.s.nickname.trim().is_empty() {
                 if let Some(c) = &self.client {
                     c.set_profile(&self.s);
                 }
+                self.peer.set_me(crate::peer::Profile { uid: self.s.uid.clone(), name: self.s.nickname.clone(), color: self.s.color, status: self.s.status.clone(), about: self.s.about.clone(), presence: self.s.presence, dm_port: 0 });
                 self.sent_profile = prof;
             }
             self.s.save();
@@ -1713,6 +2049,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.s.save();
         self.leave();
+        self.peer.shutdown();
         crate::files::clear_cache();
     }
 }

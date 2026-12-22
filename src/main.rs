@@ -2,12 +2,20 @@
 
 mod audio;
 mod client;
+mod clipboard;
 mod discovery;
 mod files;
 mod firewall;
+mod folder;
+mod gifs;
 mod icon;
 mod loopback;
+mod net;
+mod peer;
+mod player;
+mod preview;
 mod proto;
+mod remote;
 mod server;
 mod settings;
 mod ui;
@@ -53,6 +61,23 @@ fn main() -> eframe::Result<()> {
         let r = loopback::capture_excluding_self(stop, |d| n += d.len() / 2);
         let _ = std::fs::write(args.get(2).cloned().unwrap_or_else(|| "selftest.txt".into()), format!("{r:?} frames={n}"));
         return Ok(());
+    }
+    // installed copies always start through the launcher, which checks for updates first
+    let install = settings::install_dir();
+    let launcher = install.join("launcher.exe");
+    let in_install = std::env::current_exe().map(|p| p.starts_with(install.join("app"))).unwrap_or(false);
+    if in_install && !args.iter().any(|a| a == "--launched") && launcher.exists() {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new(&launcher).args(&args[1..]).creation_flags(0x0800_0000).spawn();
+        return Ok(());
+    }
+    // a launcher update ships inside the app package; swap it in now that the launcher has exited
+    let staged = install.join("launcher.exe.new");
+    if staged.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if std::fs::rename(&staged, &launcher).is_err() {
+            let _ = std::fs::copy(&staged, &launcher).map(|_| std::fs::remove_file(&staged));
+        }
     }
     if !single_instance() {
         return Ok(());

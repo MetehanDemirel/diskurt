@@ -35,11 +35,30 @@ pub struct Session {
     pub sfx_voice: bool,
     pub sfx_message: bool,
     pub sfx_mention: bool,
+    pub my_uid: String,
+    pub server: ServerInfo,
+    /// short notes from the host (permission denied etc.) for toasts
+    pub notices: Vec<String>,
+    /// streamer -> who remotely controls their screen
+    pub controllers: HashMap<u16, u16>,
+    /// people asking to control my screen
+    pub control_requests: Vec<u16>,
 }
 
 impl Session {
     pub fn me(&self) -> Option<&UserInfo> {
         self.users.get(&self.my_id)
+    }
+    /// Was `m` written by me (this session or, via uid, an earlier one)?
+    pub fn mine(&self, m: &Message) -> bool {
+        (!m.uid.is_empty() && m.uid == self.my_uid) || (m.from != 0 && m.from == self.my_id)
+    }
+    pub fn server_name(&self) -> String {
+        if !self.server.name.trim().is_empty() {
+            return self.server.name.clone();
+        }
+        let host = self.users.values().find(|u| u.host).map(|u| u.name.clone()).unwrap_or_else(|| "host".into());
+        format!("{host}'s server")
     }
     fn add_message(&mut self, m: Message) {
         if m.channel != self.viewing && m.from != self.my_id {
@@ -98,12 +117,17 @@ pub struct Client {
     stream_alive: Arc<AtomicBool>,
     watching: Mutex<HashMap<u16, Instant>>,
     pub stream_error: Arc<Mutex<Option<String>>>,
-    pub voice_since: Mutex<Option<(u32, Instant)>>,
+    /// injects the controller's input while someone remotely controls my screen
+    injector: Arc<Mutex<Option<crate::remote::Injector>>>,
+    pub control_stop: Arc<AtomicBool>,
+    control_active: Arc<AtomicBool>,
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.control_active.store(false, Ordering::SeqCst);
+        *self.injector.lock() = None;
         self.streamer = None;
         self.audio = None;
         self.viewers.lock().clear();
@@ -139,16 +163,16 @@ fn writer(mut sock: TcpStream, ctrl_rx: Receiver<Vec<u8>>, video_rx: Receiver<Ve
 }
 
 impl Client {
-    pub fn connect(s: &Settings, bind: IpAddr, host: SocketAddr, ctx: egui::Context) -> anyhow::Result<Client> {
+    pub fn connect(s: &Settings, bind: IpAddr, host: SocketAddr, dm_port: u16, ctx: egui::Context) -> anyhow::Result<Client> {
         let mut sock = TcpStream::connect_timeout(&host, Duration::from_secs(5))?;
         sock.set_nodelay(s.tcp_nodelay)?;
-        sock.write_hello(&s.nickname, &s.password)?;
+        sock.write_hello(s, dm_port)?;
         sock.set_read_timeout(Some(Duration::from_secs(5)))?;
         let (kind, p) = read_frame(&mut sock)?;
         sock.set_read_timeout(None)?;
         let msg: S2C = if kind == K_CTRL { serde_json::from_slice(&p)? } else { anyhow::bail!("bad handshake") };
-        let (my_id, token, udp_port, users, channels, history) = match msg {
-            S2C::Welcome { id, token, udp_port, users, channels, history } => (id, token, udp_port, users, channels, history),
+        let (my_id, token, udp_port, users, channels, history, server) = match msg {
+            S2C::Welcome { id, token, udp_port, users, channels, history, server } => (id, token, udp_port, users, channels, history, server),
             S2C::Reject(r) => anyhow::bail!("rejected: {r}"),
             _ => anyhow::bail!("bad handshake"),
         };
@@ -167,6 +191,8 @@ impl Client {
             viewing: channels.iter().find(|c| !c.voice).map(|c| c.id).unwrap_or(0),
             channels,
             messages,
+            my_uid: s.uid.clone(),
+            server,
             ..Default::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -208,6 +234,9 @@ impl Client {
         let audio = Engine::start(s, udp.clone(), my_id, token);
         let viewers: Arc<Mutex<HashMap<u16, Viewer>>> = Arc::new(Mutex::new(HashMap::new()));
         let pending_watch = Arc::new(Mutex::new(HashMap::new()));
+        let injector: Arc<Mutex<Option<crate::remote::Injector>>> = Arc::new(Mutex::new(None));
+        let control_stop = Arc::new(AtomicBool::new(false));
+        let control_active = Arc::new(AtomicBool::new(false));
 
         // reader
         {
@@ -217,6 +246,8 @@ impl Client {
             let pending = pending_watch.clone();
             let settings = s.clone();
             let (files_r, ctrl_r, mine_r) = (files.clone(), ctrl_tx.clone(), my_uploads.clone());
+            let injector_r = injector.clone();
+            let (cstop, cactive, monitor) = (control_stop.clone(), control_active.clone(), s.monitor);
             let t0 = Instant::now();
             std::thread::Builder::new().name("cli-read".into()).spawn(move || {
                 let reason = loop {
@@ -234,6 +265,7 @@ impl Client {
                                 }
                                 S2C::Left(id) => {
                                     ss.users.remove(&id);
+                                    ss.control_requests.retain(|r| *r != id);
                                     ss.typing.retain(|k, _| k.1 != id);
                                     viewers.lock().remove(&id);
                                     audio_sh.remove_peer(id);
@@ -274,8 +306,53 @@ impl Client {
                                     ss.messages.retain(|k, _| ids.contains(k));
                                     ss.channels = ch;
                                 }
+                                S2C::History(list) => {
+                                    for m in list {
+                                        let v = ss.messages.entry(m.channel).or_default();
+                                        if !v.iter().any(|x| x.id == m.id) {
+                                            v.push(m);
+                                        }
+                                    }
+                                    for v in ss.messages.values_mut() {
+                                        v.sort_by_key(|m| m.id);
+                                    }
+                                }
+                                S2C::Server(info) => ss.server = info,
+                                S2C::Notice(n) => ss.notices.push(n),
+                                S2C::ControlRequest { from } => {
+                                    if !ss.control_requests.contains(&from) {
+                                        ss.control_requests.push(from);
+                                    }
+                                    audio_sh.play(Sfx::Mention);
+                                }
+                                S2C::Control { streamer, controller } => {
+                                    match controller {
+                                        Some(c) => {
+                                            ss.controllers.insert(streamer, c);
+                                        }
+                                        None => {
+                                            ss.controllers.remove(&streamer);
+                                        }
+                                    }
+                                    if streamer == ss.my_id {
+                                        if controller.is_some() {
+                                            *injector_r.lock() = Some(crate::remote::Injector::new(monitor));
+                                            cstop.store(false, Ordering::SeqCst);
+                                            cactive.store(true, Ordering::SeqCst);
+                                            crate::remote::guard(cstop.clone(), cactive.clone(), ctx.clone());
+                                        } else {
+                                            *injector_r.lock() = None;
+                                            cactive.store(false, Ordering::SeqCst);
+                                        }
+                                    }
+                                }
+                                S2C::Input { ev } => {
+                                    if let Some(inj) = injector_r.lock().as_mut() {
+                                        inj.apply(&ev);
+                                    }
+                                }
                                 S2C::Message(m) => {
-                                    if m.from != ss.my_id {
+                                    if !ss.mine(&m) {
                                         let me = ss.me().map(|u| format!("@{}", u.name.to_lowercase())).unwrap_or_default();
                                         let low = m.text.to_lowercase();
                                         let mention = low.contains(&me) || low.contains("@everyone") || low.contains("@here");
@@ -294,7 +371,7 @@ impl Client {
                                         }
                                     }
                                     if let Some(f) = m.file.as_ref().filter(|f| f.hosted) {
-                                        let mine = m.from == ss.my_id;
+                                        let mine = ss.mine(&m);
                                         let local = if mine {
                                             let mut u = mine_r.lock();
                                             u.iter().position(|x| x.0 == f.name && x.1 == f.size).map(|i| u.remove(i).2)
@@ -449,7 +526,9 @@ impl Client {
             stream_alive: Arc::new(AtomicBool::new(false)),
             watching: Mutex::new(HashMap::new()),
             stream_error: Arc::new(Mutex::new(None)),
-            voice_since: Mutex::new(None),
+            injector,
+            control_stop,
+            control_active,
         })
     }
 
@@ -559,10 +638,14 @@ impl Client {
     /// Share a file: up to 100 MB goes through the host so everyone sees it automatically;
     /// bigger files are offered peer-to-peer.
     pub fn share_file(&self, channel: u32, path: std::path::PathBuf, s: &Settings) {
+        self.share(channel, path, s, false);
+    }
+
+    pub fn share(&self, channel: u32, path: std::path::PathBuf, s: &Settings, folder: bool) {
         let Ok(meta) = std::fs::metadata(&path) else { return };
         if meta.len() > MAX_HOSTED {
             if let Some((id, name, size)) = self.files.offer(path) {
-                self.send(C2S::FileOffer { channel, id, name, size, port: self.files.port });
+                self.send(C2S::FileOffer { channel, id, name, size, port: self.files.port, folder });
             }
             return;
         }
@@ -576,7 +659,7 @@ impl Client {
         let ffmpeg = crate::video::ffmpeg_path(s);
         std::thread::spawn(move || {
             let preview = if crate::files::kind(&name) == "video" { crate::video::thumbnail(&ffmpeg, &path) } else { None };
-            let _ = bulk.send(ctrl(&C2S::UploadStart { up, channel, name, size, preview }));
+            let _ = bulk.send(ctrl(&C2S::UploadStart { up, channel, name, size, preview, folder }));
             let r = (|| -> std::io::Result<()> {
                 use std::io::Read;
                 let mut f = std::fs::File::open(&path)?;
@@ -650,8 +733,23 @@ impl Client {
         self.audio = Some(e);
     }
 
-    pub fn is_streaming(&self) -> bool {
-        self.streamer.is_some() && self.stream_alive.load(Ordering::SeqCst)
+    // ---- remote control ----
+
+    pub fn request_control(&self, streamer: u16) {
+        self.send(C2S::ControlRequest { streamer });
+    }
+
+    pub fn answer_control(&self, to: u16, ok: bool) {
+        self.session.lock().control_requests.retain(|r| *r != to);
+        self.send(C2S::ControlAnswer { to, ok });
+    }
+
+    pub fn stop_control(&self, streamer: u16) {
+        self.send(C2S::ControlStop { streamer });
+    }
+
+    pub fn send_input(&self, streamer: u16, ev: InputEv) {
+        self.send(C2S::Input { streamer, ev });
     }
 
     pub fn start_stream(&mut self, s: &Settings) -> anyhow::Result<()> {
@@ -719,11 +817,11 @@ impl Client {
 }
 
 trait Hello {
-    fn write_hello(&mut self, name: &str, password: &str) -> std::io::Result<()>;
+    fn write_hello(&mut self, s: &Settings, dm_port: u16) -> std::io::Result<()>;
 }
 impl Hello for TcpStream {
-    fn write_hello(&mut self, name: &str, password: &str) -> std::io::Result<()> {
-        write_raw(self, &ctrl(&C2S::Hello { name: name.to_string(), password: password.to_string(), version: VERSION }))
+    fn write_hello(&mut self, s: &Settings, dm_port: u16) -> std::io::Result<()> {
+        write_raw(self, &ctrl(&C2S::Hello { name: s.nickname.clone(), password: s.password.clone(), version: VERSION, uid: s.uid.clone(), dm_port }))
     }
 }
 

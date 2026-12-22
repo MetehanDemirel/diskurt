@@ -1,0 +1,415 @@
+//! Full-window viewers and extra windows: image viewer (zoom/pan), video player, popped-out
+//! streams, and the always-on-top remote-control notice on the streamer's PC.
+
+use super::*;
+use egui::{Align2, Rect};
+
+pub struct PlayerView {
+    pub title: String,
+    /// local file, or the URL it came from
+    pub source: String,
+    pub player: Option<crate::player::Player>,
+    pub download: Option<crate::player::Download>,
+    pub error: Option<String>,
+    pub tex: Option<egui::TextureHandle>,
+    pub seq: u64,
+    pub scrub: Option<f64>,
+}
+
+fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) }
+}
+
+impl App {
+    pub(super) fn play_file(&mut self, ctx: &egui::Context, path: std::path::PathBuf, title: String) {
+        let ff = video::ffmpeg_path(&self.s);
+        let (player, error) = match crate::player::Player::open(ff, path.clone(), ctx.clone()) {
+            Ok(p) => (Some(p), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        self.player = Some(PlayerView { title, source: path.to_string_lossy().to_string(), player, download: None, error, tex: None, seq: 0, scrub: None });
+    }
+
+    pub(super) fn play_url(&mut self, ctx: &egui::Context, url: String) {
+        let title = url.rsplit('/').next().unwrap_or("video").split('?').next().unwrap_or("video").to_string();
+        let dl = crate::player::fetch(&url, ctx.clone());
+        self.player = Some(PlayerView { title, source: url, player: None, download: Some(dl), error: None, tex: None, seq: 0, scrub: None });
+    }
+
+    /// Full-window image viewer: scroll to zoom (around the cursor), drag to pan,
+    /// double-click or 0 to fit, 1 for 100%.
+    pub(super) fn image_viewer(&mut self, ctx: &egui::Context) {
+        let Some((id, path, name)) = self.viewer.clone() else { return };
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("viewer")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+            let bg = ui.interact(screen, egui::Id::new("viewer-bg"), Sense::click_and_drag());
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(232));
+            let mut info = String::new();
+            if let media::Media::Image { frames, size, start, total_ms } = self.media.get(ctx, id, &path, "image") {
+                let tex = media::frame_of(frames, *start, *total_ms, ctx);
+                let s = Vec2::new(size[0] as f32, size[1] as f32);
+                let fit = ((screen.width() - 80.0) / s.x).min((screen.height() - 140.0) / s.y).min(1.0);
+                let (mut zoom, mut pan) = self.viewer_zoom.unwrap_or((fit, Vec2::ZERO));
+                let pointer = ctx.input(|i| i.pointer.hover_pos());
+                // wheel / pinch zoom around the cursor
+                let (scroll, pinch) = ctx.input(|i| (i.raw_scroll_delta.y, i.zoom_delta()));
+                let factor = (scroll / 400.0).exp() * pinch;
+                if (factor - 1.0).abs() > 1e-4 {
+                    let new = (zoom * factor).clamp(fit.min(0.05), 20.0);
+                    if let Some(p) = pointer {
+                        let rel = p - screen.center() - pan;
+                        pan += rel - rel * (new / zoom);
+                    }
+                    zoom = new;
+                }
+                if bg.dragged() {
+                    pan += bg.drag_delta();
+                }
+                let keys = ctx.input(|i| (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals), i.key_pressed(egui::Key::Minus), i.key_pressed(egui::Key::Num0), i.key_pressed(egui::Key::Num1)));
+                if keys.0 {
+                    zoom = (zoom * 1.25).min(20.0);
+                }
+                if keys.1 {
+                    zoom = (zoom / 1.25).max(fit.min(0.05));
+                }
+                if keys.2 || bg.double_clicked() {
+                    if keys.2 || (zoom - fit).abs() > 0.01 {
+                        zoom = fit;
+                        pan = Vec2::ZERO;
+                    } else if let Some(p) = pointer {
+                        let rel = p - screen.center();
+                        pan = rel - rel * (1.0 / zoom);
+                        zoom = 1.0;
+                    }
+                }
+                if keys.3 {
+                    zoom = 1.0;
+                    pan = Vec2::ZERO;
+                }
+                let r = Rect::from_center_size(screen.center() + pan, s * zoom);
+                ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                if bg.hovered() {
+                    ctx.set_cursor_icon(if bg.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                }
+                // a plain click outside the picture closes
+                if bg.clicked() && pointer.map(|p| !r.contains(p)).unwrap_or(false) {
+                    close = true;
+                }
+                info = format!("{name}  ·  {}×{}  ·  {:.0}%", size[0], size[1], zoom * 100.0);
+                self.viewer_zoom = Some((zoom, pan));
+            }
+            // toolbar
+            let bar = Rect::from_center_size(egui::pos2(screen.center().x, screen.bottom() - 36.0), Vec2::new(560.0, 40.0));
+            let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 4)).show(&mut bu, |ui| {
+                ui.label(RichText::new(&info).size(12.5).color(Color32::from_white_alpha(210)));
+                ui.separator();
+                if ui.small_button("−").on_hover_text("Zoom out (−)").clicked() {
+                    if let Some(z) = &mut self.viewer_zoom {
+                        z.0 /= 1.25;
+                    }
+                }
+                if ui.small_button("+").on_hover_text("Zoom in (+, or scroll)").clicked() {
+                    if let Some(z) = &mut self.viewer_zoom {
+                        z.0 *= 1.25;
+                    }
+                }
+                if ui.small_button("Fit").on_hover_text("Fit to window (0 / double-click)").clicked() {
+                    self.viewer_zoom = None;
+                }
+                if ui.small_button("100%").on_hover_text("Actual size (1)").clicked() {
+                    self.viewer_zoom = Some((1.0, Vec2::ZERO));
+                }
+                if ui.small_button("Save as…").clicked() {
+                    if let Some(dst) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                        let _ = std::fs::copy(&path, dst);
+                    }
+                }
+                if ui.small_button("Open").clicked() {
+                    media::open_with_default(&path);
+                }
+                if ui.small_button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close {
+            self.viewer = None;
+            self.viewer_zoom = None;
+        }
+    }
+
+    /// Video player overlay.
+    pub(super) fn video_player(&mut self, ctx: &egui::Context) {
+        let Some(pv) = self.player.as_mut() else { return };
+        // finish downloading a link first
+        let finished = pv.download.as_ref().and_then(|dl| dl.result.lock().take());
+        {
+            if let Some(r) = finished {
+                match r {
+                    Ok(path) => match crate::player::Player::open(video::ffmpeg_path(&self.s), path, ctx.clone()) {
+                        Ok(p) => pv.player = Some(p),
+                        Err(e) => pv.error = Some(e.to_string()),
+                    },
+                    Err(e) => pv.error = Some(e),
+                }
+                pv.download = None;
+            }
+        }
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let screen = ctx.screen_rect();
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        egui::Area::new(egui::Id::new("player")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+            let bg = ui.interact(screen, egui::Id::new("player-bg"), Sense::click());
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if fullscreen { 255 } else { 238 }));
+            let area = Rect::from_min_max(screen.min + Vec2::new(20.0, 50.0), screen.max - Vec2::new(20.0, 80.0));
+            let area = if fullscreen { Rect::from_min_max(screen.min, screen.max - Vec2::new(0.0, 64.0)) } else { area };
+            ui.painter().text(egui::pos2(screen.left() + 24.0, screen.top() + 28.0), Align2::LEFT_CENTER, &pv.title, FontId::new(14.0, FontFamily::Name("semibold".into())), Color32::WHITE);
+            if let Some(e) = &pv.error {
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, format!("Can't play this video: {e}"), FontId::proportional(15.0), Color32::from_rgb(0xfc, 0xa5, 0xa5));
+            } else if let Some(dl) = &pv.download {
+                let (d, t) = (dl.done.load(Ordering::Relaxed), dl.total.load(Ordering::Relaxed));
+                let txt = if t > 0 { format!("Loading video… {} / {}", human(d), human(t)) } else { format!("Loading video… {}", human(d)) };
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, txt, FontId::proportional(15.0), Color32::from_white_alpha(200));
+            }
+            let Some(p) = pv.player.as_mut() else {
+                if bg.clicked() {
+                    close = true;
+                }
+                return;
+            };
+            {
+                let f = p.frame.lock();
+                if f.seq != pv.seq && f.rgba.len() == (f.w * f.h * 4) as usize {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([f.w as usize, f.h as usize], &f.rgba);
+                    match &mut pv.tex {
+                        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                        None => pv.tex = Some(ctx.load_texture("player", img, egui::TextureOptions::LINEAR)),
+                    }
+                    pv.seq = f.seq;
+                }
+            }
+            let vid = Vec2::new(p.info.w as f32, p.info.h as f32);
+            let k = (area.width() / vid.x).min(area.height() / vid.y);
+            let vr = Rect::from_center_size(area.center(), vid * k);
+            match &pv.tex {
+                Some(t) => {
+                    ui.painter().image(t.id(), vr, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    ui.painter().text(vr.center(), Align2::CENTER_CENTER, "…", FontId::proportional(28.0), Color32::WHITE);
+                }
+            }
+            let vresp = ui.interact(vr, egui::Id::new("player-video"), Sense::click());
+            let (space, left, right, fkey) = ctx.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::F)));
+            if vresp.clicked() || space {
+                let pz = p.is_paused();
+                p.set_paused(!pz);
+            }
+            if vresp.double_clicked() || fkey {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
+            if left {
+                let t = p.position() - 5.0;
+                p.seek(t);
+            }
+            if right {
+                let t = p.position() + 5.0;
+                p.seek(t);
+            }
+            if bg.clicked() && !vresp.hovered() {
+                close = true;
+            }
+            // controls
+            let bar = Rect::from_min_max(egui::pos2(screen.left() + 20.0, screen.bottom() - 58.0), egui::pos2(screen.right() - 20.0, screen.bottom() - 14.0));
+            let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            egui::Frame::new().fill(Color32::from_black_alpha(200)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 4)).show(&mut bu, |ui| {
+                ui.set_width(bar.width() - 20.0);
+                let paused = p.is_paused() || p.ended.load(Ordering::SeqCst);
+                if ui.add(egui::Button::new(RichText::new(if paused { "▶" } else { "⏸" }).size(16.0).color(Color32::WHITE)).frame(false)).on_hover_text("Play / pause (Space)").clicked() {
+                    p.set_paused(!paused);
+                }
+                let dur = p.info.duration.max(0.1);
+                let mut t = pv.scrub.unwrap_or_else(|| p.position());
+                ui.label(RichText::new(format!("{} / {}", fmt_time(t), fmt_time(dur))).monospace().size(12.0).color(Color32::WHITE));
+                let vol_w = 150.0;
+                let rest = ui.available_width() - vol_w - 190.0;
+                ui.spacing_mut().slider_width = rest.max(80.0);
+                let r = ui.add(egui::Slider::new(&mut t, 0.0..=dur).show_value(false));
+                if r.dragged() {
+                    pv.scrub = Some(t);
+                }
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    p.seek(t);
+                    pv.scrub = None;
+                }
+                ui.spacing_mut().slider_width = 90.0;
+                let mut vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
+                ui.label(icon(if vol <= 0.001 { ic::VOLUME_X } else { ic::VOLUME }, 15.0).color(Color32::WHITE));
+                if ui.add(egui::Slider::new(&mut vol, 0.0..=2.0).show_value(false)).changed() {
+                    p.volume.store(vol.to_bits(), Ordering::Relaxed);
+                }
+                if ui.add(egui::Button::new(icon(if fullscreen { ic::MINIMIZE } else { ic::MAXIMIZE }, 15.0).color(Color32::WHITE)).frame(false)).on_hover_text("Fullscreen (F)").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
+                if ui.small_button("Open externally").clicked() {
+                    if pv.source.starts_with("http") {
+                        crate::net::open_url(&pv.source);
+                    } else {
+                        media::open_with_default(&std::path::PathBuf::from(&pv.source));
+                    }
+                }
+                if ui.small_button("Close").clicked() {
+                    close = true;
+                }
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        });
+        if close {
+            if fullscreen && !self.fullscreen {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            self.player = None;
+        }
+    }
+
+    /// Streams popped out into their own windows.
+    pub(super) fn popouts(&mut self, ctx: &egui::Context) {
+        let ids: Vec<u16> = self.popped.iter().copied().collect();
+        for id in ids {
+            let Some(c) = &self.client else {
+                self.popped.clear();
+                return;
+            };
+            if !c.is_watching(id) {
+                self.popped.remove(&id);
+                continue;
+            }
+            let name = c.session.lock().users.get(&id).map(|u| u.name.clone()).unwrap_or_default();
+            let tex = self.textures.get(&id).map(|t| t.0.clone());
+            let mut back = false;
+            let vid = egui::ViewportId::from_hash_of(("popout", id));
+            ctx.show_viewport_immediate(
+                vid,
+                egui::ViewportBuilder::default().with_title(format!("{name}'s stream — diskurt")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]).with_icon(std::sync::Arc::new(egui::IconData { rgba: crate::icon::icon_rgba(64), width: 64, height: 64 })),
+                |ctx, _| {
+                    let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
+                        let r = ui.max_rect();
+                        let resp = ui.interact(r, egui::Id::new(("pop-area", id)), Sense::click());
+                        match &tex {
+                            Some(t) => {
+                                let ts = t.size_vec2();
+                                let k = (r.width() / ts.x).min(r.height() / ts.y);
+                                ui.painter().image(t.id(), Rect::from_center_size(r.center(), ts * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            None => {
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Connecting to stream…", FontId::proportional(15.0), Color32::GRAY);
+                            }
+                        }
+                        if ui.rect_contains_pointer(r) {
+                            ui.painter().text(r.left_top() + Vec2::new(12.0, 14.0), Align2::LEFT_CENTER, "Double-click: fullscreen · Esc: exit fullscreen · close this window to put it back", FontId::proportional(12.0), Color32::from_white_alpha(170));
+                        }
+                        if resp.double_clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
+                        }
+                        if fs && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                        }
+                    });
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        back = true;
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                },
+            );
+            if back {
+                self.popped.remove(&id);
+            }
+        }
+    }
+
+    /// On the streamer's PC: consent prompt for remote-control requests, and while someone is in
+    /// control, a small always-on-top notice (collapsible) with how to stop it.
+    pub(super) fn remote_overlay(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.client else { return };
+        if c.control_stop.swap(false, Ordering::SeqCst) {
+            let me = c.my_id();
+            c.stop_control(me);
+        }
+        let (requests, controller, names) = {
+            let ss = c.session.lock();
+            let names: HashMap<u16, String> = ss.users.iter().map(|(k, v)| (*k, v.name.clone())).collect();
+            (ss.control_requests.clone(), ss.controllers.get(&ss.my_id).copied(), names)
+        };
+        if requests.is_empty() && controller.is_none() {
+            self.remote_hidden = false;
+            return;
+        }
+        if !requests.is_empty() && self.s.flash_taskbar && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            session_ui::flash_taskbar();
+        }
+        let (mx, my, _mw, mh) = crate::remote::monitor_rect(self.s.monitor).unwrap_or((0, 0, 1920, 1080));
+        let ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
+        let small = self.remote_hidden && requests.is_empty();
+        let size = if small { [150.0, 34.0] } else { [430.0, if requests.is_empty() { 96.0 } else { 70.0 + 46.0 * requests.len() as f32 }] };
+        let pos = egui::pos2(mx as f32 / ppp + 16.0, (my + mh) as f32 / ppp - size[1] - 64.0);
+        let mut answers: Vec<(u16, bool)> = Vec::new();
+        let mut stop = false;
+        let mut toggle = false;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("remote-notice"),
+            egui::ViewportBuilder::default().with_title("diskurt remote control").with_decorations(false).with_always_on_top().with_resizable(false).with_taskbar(false).with_inner_size(size).with_position(pos),
+            |ctx, _| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x18, 0x18, 0x1b)).stroke(Stroke::new(1.5_f32, if controller.is_some() { RED } else { th().accent })).inner_margin(10.0)).show(ctx, |ui| {
+                    if small {
+                        let r = ui.add(egui::Label::new(RichText::new("● Remote control on").color(RED).strong()).sense(Sense::click()));
+                        if r.on_hover_text("Show").clicked() {
+                            toggle = true;
+                        }
+                        return;
+                    }
+                    for r in &requests {
+                        let n = names.get(r).cloned().unwrap_or_default();
+                        ui.label(RichText::new(format!("{n} wants to control your screen (mouse + keyboard).")).color(Color32::WHITE));
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new(RichText::new("Allow").color(Color32::WHITE)).fill(Color32::from_rgb(0x16, 0xa3, 0x4a))).clicked() {
+                                answers.push((*r, true));
+                            }
+                            if ui.add(egui::Button::new(RichText::new("Deny").color(Color32::WHITE)).fill(RED.gamma_multiply(0.8))).clicked() {
+                                answers.push((*r, false));
+                            }
+                        });
+                    }
+                    if let Some(cid) = controller {
+                        let n = names.get(&cid).cloned().unwrap_or_default();
+                        ui.label(RichText::new(format!("🖱  {n} is controlling your screen")).strong().color(Color32::WHITE));
+                        ui.label(RichText::new("Press Ctrl+Alt+Q any time to take control back.").size(12.0).color(Color32::from_gray(190)));
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new(RichText::new("Stop remote control").color(Color32::WHITE)).fill(RED.gamma_multiply(0.85))).clicked() {
+                                stop = true;
+                            }
+                            if ui.button("Hide").on_hover_text("Shrink this notice").clicked() {
+                                toggle = true;
+                            }
+                        });
+                    }
+                });
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            },
+        );
+        if toggle {
+            self.remote_hidden = !self.remote_hidden;
+        }
+        for (to, ok) in answers {
+            c.answer_control(to, ok);
+        }
+        if stop {
+            let me = c.my_id();
+            c.stop_control(me);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}

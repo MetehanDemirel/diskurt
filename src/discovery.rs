@@ -20,6 +20,9 @@ pub struct Beacon {
     /// random per host run, used to merge the same host seen on several interfaces
     pub instance: u64,
     pub host: String,
+    /// server name chosen by the host
+    #[serde(default)]
+    pub name: String,
     pub port: u16,
     pub users: u16,
     pub password: bool,
@@ -153,6 +156,6 @@ impl Browser {
     }
 }
 
-pub fn make_beacon(instance: u64, host: String, port: u16, password: bool, names: Vec<String>) -> Beacon {
-    Beacon { magic: MAGIC.into(), version: crate::proto::VERSION, instance, host, port, users: names.len() as u16, password, names }
+pub fn make_beacon(instance: u64, host: String, name: String, port: u16, password: bool, names: Vec<String>) -> Beacon {
+    Beacon { magic: MAGIC.into(), version: crate::proto::VERSION, instance, host, name, port, users: names.len() as u16, password, names }
 }

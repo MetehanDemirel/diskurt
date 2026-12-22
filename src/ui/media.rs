@@ -84,6 +84,8 @@ fn decode_image(path: &Path) -> anyhow::Result<Decoded> {
 pub struct MediaStore {
     items: HashMap<u64, Media>,
     thumbs: HashMap<u64, Option<egui::TextureHandle>>,
+    /// remote images being downloaded: id -> local path once done
+    fetching: HashMap<u64, Arc<Mutex<Option<Option<PathBuf>>>>>,
 }
 
 impl MediaStore {
@@ -120,6 +122,38 @@ impl MediaStore {
         &self.items[&id]
     }
 
+    /// An image from the web (GIF search previews): downloaded to the cache, then decoded.
+    pub fn remote(&mut self, ctx: &egui::Context, url: &str) -> Option<&Media> {
+        let id = id_of(url);
+        if !self.items.contains_key(&id) {
+            let slot = self.fetching.entry(id).or_insert_with(|| {
+                let slot = Arc::new(Mutex::new(None));
+                let (s2, u, c) = (slot.clone(), url.to_string(), ctx.clone());
+                std::thread::spawn(move || {
+                    let path = crate::files::cache_dir().join(format!("web-{id:016x}.gif"));
+                    let ok = path.exists() || crate::net::download(&u, &path, 15 * 1024 * 1024, |_, _| true).is_ok();
+                    *s2.lock() = Some(ok.then_some(path));
+                    c.request_repaint();
+                });
+                slot
+            });
+            let done = slot.lock().take();
+            match done {
+                Some(Some(path)) => {
+                    self.fetching.remove(&id);
+                    return Some(self.get(ctx, id, &path, "image"));
+                }
+                Some(None) => {
+                    self.fetching.remove(&id);
+                    self.items.insert(id, Media::Failed("download failed".into()));
+                }
+                None => return None,
+            }
+        }
+        let path = PathBuf::new();
+        Some(self.get(ctx, id, &path, "image"))
+    }
+
     /// Thumbnail sent along with a video (base64 JPEG).
     pub fn thumb(&mut self, ctx: &egui::Context, id: u64, b64: &str) -> Option<egui::TextureHandle> {
         self.thumbs
@@ -148,6 +182,14 @@ pub fn frame_of(frames: &[(egui::TextureHandle, u32)], start: Instant, total_ms:
         t -= ms;
     }
     frames[0].0.clone()
+}
+
+/// Media id for things that aren't hosted files (links, local files); high bit keeps them apart.
+pub fn id_of(key: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish() | (1 << 63)
 }
 
 pub fn open_with_default(path: &PathBuf) {
