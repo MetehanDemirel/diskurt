@@ -1487,9 +1487,11 @@ impl App {
         card(ui, |ui| {
             section(ui, "INPUT MODE");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut s.input_mode, "vad".into(), "Voice Activity");
-                ui.radio_value(&mut s.input_mode, "ptt".into(), "Push to Talk");
-                ui.radio_value(&mut s.input_mode, "always".into(), "Always On");
+                for (m, label) in [("vad", "Voice Activity"), ("ptt", "Push to Talk"), ("always", "Always On")] {
+                    if segment(ui, label, s.input_mode == m).clicked() {
+                        s.input_mode = m.into();
+                    }
+                }
             });
             ui.add_space(8.0);
             let db = shared.as_ref().map(|a| a.mic_db()).unwrap_or(-100.0);
@@ -1532,7 +1534,7 @@ impl App {
             section(ui, "VOICE QUALITY");
             ui.horizontal(|ui| {
                 for (label, kbps) in [("48 kbps", 48_000u32), ("64 kbps", 64_000), ("96 kbps", 96_000), ("128 kbps", 128_000), ("256 kbps", 256_000)] {
-                    if ui.add(egui::Button::new(label).fill(if s.opus_bitrate == kbps { th().accent } else { th().active })).clicked() {
+                    if segment(ui, label, s.opus_bitrate == kbps).clicked() {
                         s.opus_bitrate = kbps;
                         restart = true;
                     }
@@ -1998,9 +2000,11 @@ impl App {
             ui.add_space(8.0);
             section(ui, "POP-UP NOTIFICATIONS");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut s.notify_mode, "all".into(), "All messages");
-                ui.radio_value(&mut s.notify_mode, "mentions".into(), "Only @mentions");
-                ui.radio_value(&mut s.notify_mode, "none".into(), "Nothing");
+                for (m, label) in [("all", "All messages"), ("mentions", "Only @mentions"), ("none", "Nothing")] {
+                    if segment(ui, label, s.notify_mode == m).clicked() {
+                        s.notify_mode = m.into();
+                    }
+                }
             });
             toggle_row(ui, &mut s.flash_taskbar, "Flash the taskbar", "When a message arrives while diskurt is in the background");
         });
