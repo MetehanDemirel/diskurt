@@ -75,8 +75,9 @@ impl App {
         let paused = p.is_paused() || p.ended.load(Ordering::SeqCst);
         let show = resp.hovered() || paused || vol_open || ui.rect_contains_pointer(r);
         if show {
-            // bottom bar
-            let bar = Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 40.0), r.max);
+            // bottom bar; on narrow (portrait / short) videos the seek bar gets its own full-width row
+            let narrow = r.width() - 214.0 < 160.0;
+            let bar = Rect::from_min_max(egui::pos2(r.left(), r.bottom() - if narrow { 58.0 } else { 40.0 }), r.max);
             ui.painter().rect_filled(bar, egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, Color32::from_black_alpha(170));
             let btn = |ui: &mut egui::Ui, at: egui::Pos2, glyph: &str, tip: &str, id: &str| -> egui::Response {
                 let br = Rect::from_center_size(at, Vec2::splat(26.0));
@@ -84,7 +85,7 @@ impl App {
                 ui.painter().text(br.center(), Align2::CENTER_CENTER, glyph, FontId::new(16.0, FontFamily::Name("icons".into())), if resp.hovered() { Color32::WHITE } else { Color32::from_white_alpha(210) });
                 resp.on_hover_text(tip)
             };
-            let cy = bar.center().y;
+            let cy = if narrow { bar.bottom() - 20.0 } else { bar.center().y };
             if btn(ui, egui::pos2(bar.left() + 20.0, cy), if paused { ic::PLAY } else { ic::PAUSE }, "Play / pause", "pp").clicked() {
                 p.set_paused(!paused);
             }
@@ -92,7 +93,11 @@ impl App {
             let pos = pv.scrub.unwrap_or_else(|| p.position());
             let time = format!("{} / {}", fmt_time(pos), fmt_time(dur));
             ui.painter().text(egui::pos2(bar.left() + 40.0, cy), Align2::LEFT_CENTER, &time, FontId::proportional(12.0), Color32::WHITE);
-            let seek = Rect::from_min_max(egui::pos2(bar.left() + 130.0, cy - 2.0), egui::pos2(bar.right() - 84.0, cy + 2.0));
+            let seek = if narrow {
+                Rect::from_min_max(egui::pos2(bar.left() + 14.0, bar.top() + 12.0), egui::pos2(bar.right() - 14.0, bar.top() + 16.0))
+            } else {
+                Rect::from_min_max(egui::pos2(bar.left() + 130.0, cy - 2.0), egui::pos2(bar.right() - 84.0, cy + 2.0))
+            };
             if let Some(f) = chat::seek_bar(ui, seek, (pos / dur) as f32, egui::Id::new("inline-seek")) {
                 p.seek(f as f64 * dur);
             }

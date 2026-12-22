@@ -295,53 +295,73 @@ impl App {
     }
 
     fn people_page(&mut self, ctx: &egui::Context, contacts: &[Contact]) {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg).inner_margin(egui::Margin { left: 28, right: 20, top: 20, bottom: 10 })).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(icon(ic::USERS, 20.0).color(th().faint));
-                ui.label(semibold("People", 20.0).color(th().strong));
-                let online = contacts.iter().filter(|c| c.online).count();
-                ui.label(RichText::new(format!("·  {online} online · {} known", contacts.len())).color(th().faint));
-            });
-            ui.label(RichText::new("Everyone you've been in a server with over Radmin. diskurt checks every 20 s who's online.").color(th().muted));
-            ui.add_space(12.0);
-            egui::SidePanel::right("activity").exact_width(280.0).resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 })).show_inside(ui, |ui| {
+        let tab_key = egui::Id::new("people-tab");
+        let all: bool = ctx.data(|d| d.get_temp(tab_key)).unwrap_or(false);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
+            // header: People · Online / All (Discord's friends bar)
+            let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+            ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, th().dock));
+            let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(hr.min + Vec2::new(16.0, 0.0), hr.max - Vec2::new(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            hui.spacing_mut().item_spacing.x = 10.0;
+            hui.label(icon(ic::USERS, 20.0).color(th().faint));
+            hui.label(bold("People", ts::HEADER).color(th().strong));
+            let (d, _) = hui.allocate_exact_size(Vec2::new(1.0, 24.0), Sense::hover());
+            hui.painter().rect_filled(d, 0.0, th().active);
+            for (is_all, label) in [(false, "Online"), (true, "All")] {
+                let on = all == is_all;
+                let b = egui::Button::new(semibold(label, 15.0).color(if on { th().strong } else { th().muted })).fill(if on { th().active } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(4.0).min_size(Vec2::new(0.0, 28.0));
+                if hui.add(b).clicked() {
+                    ctx.data_mut(|d| d.insert_temp(tab_key, is_all));
+                }
+            }
+            egui::SidePanel::right("activity").exact_width(340.0).resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 16, bottom: 0 })).show_separator_line(true).show_inside(ui, |ui| {
                 egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("act").show(ui, |ui| self.activity(ui));
             });
-            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-                    for c in contacts {
-                        egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
-                            ui.set_width(250.0);
-                            ui.horizontal(|ui| {
-                                let info = contact_info(c);
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                                session_ui::draw_avatar(ui.painter(), r.center(), 44.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().panel);
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 1.0;
-                                    ui.label(semibold(&c.profile.name, 15.0).color(th().strong));
-                                    ui.label(RichText::new(if c.online { "Online".to_string() } else { format!("Last seen {}", ago(c.last_seen)) }).size(12.0).color(if c.online { GREEN } else { th().faint }));
-                                });
-                            });
-                            if !c.profile.status.is_empty() {
-                                ui.label(RichText::new(&c.profile.status).size(12.5).color(th().muted));
-                            }
-                            if !c.profile.about.is_empty() {
-                                ui.label(RichText::new(c.profile.about.chars().take(120).collect::<String>()).size(12.0).color(th().faint));
-                            }
-                            if !c.servers.is_empty() {
-                                ui.label(RichText::new(format!("Met in {}", c.servers.join(", "))).size(11.5).color(th().faint));
-                            }
-                            if ui.add(egui::Button::new(semibold("Message", 13.0).color(Color32::WHITE)).fill(th().accent)).clicked() {
-                                self.dm_open = Some(c.profile.uid.clone());
-                            }
-                        });
+            let shown: Vec<&Contact> = contacts.iter().filter(|c| all || c.online).collect();
+            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 16, top: 16, bottom: 0 }).show(ui, |ui| {
+                ui.label(semibold(format!("{} — {}", if all { "All" } else { "Online" }, shown.len()), 12.5).color(th().faint));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for c in shown {
+                        let info = contact_info(c);
+                        let w = ui.available_width();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 62.0), Sense::click());
+                        let hov = resp.hovered();
+                        let p = ui.painter();
+                        if hov {
+                            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), 8.0, th().hover);
+                        } else {
+                            p.line_segment([r.left_top() + Vec2::new(8.0, 0.0), r.right_top() - Vec2::new(8.0, 0.0)], Stroke::new(1.0_f32, th().border));
+                        }
+                        let ring = if hov { th().hover } else { th().bg };
+                        session_ui::draw_avatar(p, r.left_center() + Vec2::new(26.0, 0.0), 32.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), ring.to_opaque());
+                        let ng = p.layout_no_wrap(c.profile.name.clone(), semibold_font(16.0), th().strong);
+                        p.galley(r.left_center() + Vec2::new(52.0, -ng.size().y + 1.0), ng, th().strong);
+                        let sub = if c.online {
+                            if c.profile.status.is_empty() { ["Online", "Idle", "Do Not Disturb"][c.profile.presence.min(2) as usize].to_string() } else { c.profile.status.clone() }
+                        } else {
+                            format!("Offline · last seen {}", ago(c.last_seen))
+                        };
+                        let sg = p.layout_no_wrap(sub.chars().take(60).collect(), FontId::proportional(13.0), th().muted);
+                        p.galley(r.left_center() + Vec2::new(52.0, 2.0), sg, th().muted);
+                        // round "message" button on the right
+                        let mr = Rect::from_center_size(r.right_center() - Vec2::new(30.0, 0.0), Vec2::splat(36.0));
+                        let mresp = ui.interact(mr, egui::Id::new(("ppl-msg", &c.profile.uid)), Sense::click());
+                        ui.painter().circle_filled(mr.center(), 18.0, if mresp.hovered() { th().dock.to_opaque() } else { th().panel.to_opaque() });
+                        ui.painter().text(mr.center(), Align2::CENTER_CENTER, ic::MESSAGE, icon_font(17.0), if mresp.hovered() { th().strong } else { th().muted });
+                        if mresp.on_hover_text("Message").clicked() || resp.clicked() {
+                            self.dm_open = Some(c.profile.uid.clone());
+                        }
+                    }
+                    if contacts.is_empty() {
+                        ui.add_space(30.0);
+                        ui.label(RichText::new("Nobody yet — join or host a server and the people there will show up here.").color(th().muted));
+                    } else if !all && contacts.iter().all(|c| !c.online) {
+                        ui.add_space(30.0);
+                        ui.label(RichText::new("No one's online right now.").color(th().muted));
                     }
                 });
-                if contacts.is_empty() {
-                    ui.add_space(30.0);
-                    ui.label(RichText::new("Nobody yet — join or host a server and the people there will be saved here.").color(th().muted));
-                }
             });
         });
     }

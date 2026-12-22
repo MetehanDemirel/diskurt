@@ -593,21 +593,40 @@ impl Viewer {
 /// Monitors ffmpeg's Desktop Duplication can see (outputs of the display GPU), as (index, label).
 pub fn list_monitors() -> Vec<(u32, String)> {
     use windows::Win32::Graphics::Dxgi::*;
+    let label = |i: u32, l: i32, t: i32, r: i32, b: i32| format!("Screen {} · {}×{}{}", i + 1, r - l, b - t, if l == 0 && t == 0 { " · main" } else { "" });
     let mut v = Vec::new();
     unsafe {
-        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory6>() else { return v };
-        let Ok(a) = f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_MINIMUM_POWER) else { return v };
-        let mut i = 0u32;
-        while let Ok(o) = a.EnumOutputs(i) {
-            if let Ok(d) = o.GetDesc() {
-                let r = d.DesktopCoordinates;
-                let main = r.left == 0 && r.top == 0;
-                v.push((i, format!("Screen {} · {}×{}{}", i + 1, r.right - r.left, r.bottom - r.top, if main { " · main" } else { "" })));
+        // ddagrab captures outputs of the default adapter; laptops can have their screens on
+        // another one, so take the first adapter that has any
+        if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut ai = 0u32;
+            while let Ok(a) = f.EnumAdapters1(ai) {
+                let mut i = 0u32;
+                while let Ok(o) = a.EnumOutputs(i) {
+                    if let Ok(d) = o.GetDesc() {
+                        let r = d.DesktopCoordinates;
+                        v.push((i, label(i, r.left, r.top, r.right, r.bottom)));
+                    }
+                    i += 1;
+                }
+                if !v.is_empty() {
+                    return v;
+                }
+                ai += 1;
             }
-            i += 1;
         }
     }
-    v
+    // last resort: whatever monitors Windows knows about
+    use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    unsafe extern "system" fn each(_: HMONITOR, _: HDC, r: *mut RECT, out: LPARAM) -> BOOL {
+        let list = &mut *(out as *mut Vec<RECT>);
+        list.push(*r);
+        1
+    }
+    let mut rects: Vec<RECT> = Vec::new();
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut rects as *mut Vec<RECT> as LPARAM) };
+    rects.iter().enumerate().map(|(i, r)| (i as u32, label(i as u32, r.left, r.top, r.right, r.bottom))).collect()
 }
 
 /// Webcams ffmpeg can open (DirectShow video devices).

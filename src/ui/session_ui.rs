@@ -1691,7 +1691,8 @@ impl App {
                         });
                     });
                 }
-                let avatar_sz = if compact { 24.0 } else { 40.0 };
+                // compact (Discord's): no avatars, time in a narrow gutter, name inline with the text
+                let avatar_sz = if compact { 44.0 } else { 40.0 };
                 ui.spacing_mut().interact_size.y = 0.0;
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let off = local_offset_secs();
@@ -1733,7 +1734,7 @@ impl App {
                         p.rect_filled(tag, 4.0, RED);
                         p.text(tag.center(), Align2::CENTER_CENTER, "NEW", FontId::new(10.0, FontFamily::Name("semibold".into())), Color32::WHITE);
                     }
-                    let grouped = !new_day && new_from != Some(m.id) && prev.map(|p| author_key(p) == author_key(m) && m.ts.saturating_sub(p.ts) < 420 && m.reply_to.is_none()).unwrap_or(false);
+                    let grouped = !compact && !new_day && new_from != Some(m.id) && prev.map(|p| author_key(p) == author_key(m) && m.ts.saturating_sub(p.ts) < 420 && m.reply_to.is_none()).unwrap_or(false);
                     prev = Some(m);
                     let author = users.get(&m.from).filter(|u| m.uid.is_empty() || u.uid == m.uid);
                     let color = author.map(|u| u.color).unwrap_or(m.color);
@@ -1742,7 +1743,7 @@ impl App {
                     let mentioned = !me_name.is_empty() && !mine && (m.text.to_lowercase().contains(&format!("@{me_name}")) || m.text.contains("@everyone") || m.text.contains("@here"));
                     // the gap between groups stays outside the hover / mention background
                     if !grouped {
-                        ui.add_space(if compact { 6.0 } else { 14.0 });
+                        ui.add_space(if compact { 2.0 } else { 14.0 });
                     }
                     let top = ui.cursor().top() - 3.0;
                     let full = ui.max_rect();
@@ -1779,7 +1780,10 @@ impl App {
                     }
                     ui.horizontal_top(|ui| {
                         ui.add_space(16.0);
-                        if grouped {
+                        if compact {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(avatar_sz, 20.0), Sense::hover());
+                            ui.painter().text(r.right_center() - Vec2::new(2.0, 0.0), Align2::RIGHT_CENTER, clock(m.ts, self.s.clock24), FontId::proportional(11.0), th().faint);
+                        } else if grouped {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(avatar_sz, 18.0), Sense::hover());
                             if ui.rect_contains_pointer(Rect::from_x_y_ranges(full.x_range(), r.y_range())) {
                                 ui.painter().text(r.center(), Align2::CENTER_CENTER, clock(m.ts, self.s.clock24), FontId::proportional(10.0), th().faint);
@@ -1791,11 +1795,11 @@ impl App {
                                 self.profile_card = Some((m.from, r.right_top() + Vec2::new(8.0, 0.0)));
                             }
                         }
-                        ui.add_space(12.0);
+                        ui.add_space(if compact { 8.0 } else { 12.0 });
                         ui.vertical(|ui| {
                             ui.set_width((ui.available_width() - 20.0).min(900.0));
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            if !grouped {
+                            if !grouped && !compact {
                                 ui.horizontal(|ui| {
                                     let n = ui.add(egui::Label::new(semibold(&m.name, 15.5).color(name_col)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if n.clicked() && author.is_some() {
@@ -1808,9 +1812,16 @@ impl App {
                                 });
                             }
                             if let Some(f) = &m.file {
+                                if compact {
+                                    ui.label(semibold(&m.name, ts::BODY).color(name_col));
+                                }
                                 self.attachment(ui, f, mine, &files, acts);
                             } else {
-                                chat::rich_text(ui, &m.text, &me_name, m.edited);
+                                if compact {
+                                    chat::rich_text_named(ui, Some((&m.name, name_col)), &m.text, &me_name, m.edited);
+                                } else {
+                                    chat::rich_text(ui, &m.text, &me_name, m.edited);
+                                }
                                 if self.s.link_previews {
                                     let w = (ui.available_width() - 20.0).min(560.0);
                                     for url in crate::preview::links(&m.text) {
@@ -2339,7 +2350,7 @@ impl App {
         const CELL: f32 = 40.0;
         const COLS: usize = 9;
         const SIDE: f32 = 48.0;
-        let (w, h) = (SIDE + CELL * COLS as f32 + 26.0, 448.0);
+        let (w, h) = (SIDE + CELL * COLS as f32 + 40.0, 448.0);
         let pos = egui::pos2(pos.x.clamp(8.0, screen.right() - w - 20.0), pos.y.clamp(8.0, screen.bottom() - h - 20.0));
         let can_gif = matches!(self.emoji_open, Some(emoji::Target::Composer) | Some(emoji::Target::Dm));
         let mut close = false;

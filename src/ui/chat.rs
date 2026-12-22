@@ -214,6 +214,11 @@ pub fn code_block(ui: &mut egui::Ui, code: &str, _lang: &str) {
 /// links, @mentions and colour emoji. Text is one selectable block per paragraph, so selecting
 /// and copying text + emoji works.
 pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
+    rich_text_named(ui, None, text, me_lower, edited);
+}
+
+/// `rich_text` with the author's name in front of the first line (compact mode).
+pub fn rich_text_named(ui: &mut egui::Ui, mut name: Option<(&str, Color32)>, text: &str, me_lower: &str, edited: bool) {
     let mut para: Vec<String> = Vec::new();
     let mut in_code: Option<(String, Vec<String>)> = None;
     let lines: Vec<&str> = text.trim_end().lines().collect();
@@ -225,7 +230,7 @@ pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
                 Some((lang, body)) => code_block(ui, &body.join("\n"), &lang),
                 None => {
                     if !para.is_empty() {
-                        paragraph(ui, &para.join("\n"), me_lower, false);
+                        paragraph(ui, name.take(), &para.join("\n"), me_lower, false);
                         para.clear();
                     }
                     // ```code``` on one line
@@ -247,12 +252,12 @@ pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
     if let Some((lang, body)) = in_code {
         code_block(ui, &body.join("\n"), &lang);
     }
-    if !para.is_empty() || edited {
-        paragraph(ui, &para.join("\n"), me_lower, edited);
+    if !para.is_empty() || edited || name.is_some() {
+        paragraph(ui, name.take(), &para.join("\n"), me_lower, edited);
     }
 }
 
-fn paragraph(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
+fn paragraph(ui: &mut egui::Ui, name: Option<(&str, Color32)>, text: &str, me_lower: &str, edited: bool) {
     let big = emoji::only_emoji(text);
     let body = FontId::proportional(ts::BODY);
     let efont = FontId::proportional(if big { 40.0 } else { ts::BODY });
@@ -266,6 +271,10 @@ fn paragraph(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
         job.append(s, 0.0, f);
         *ci += s.chars().count();
     };
+    if let Some((n, col)) = name {
+        push(&mut job, n, TextFormat::simple(semibold_font(ts::BODY), col), &mut ci);
+        push(&mut job, "  ", TextFormat::simple(body.clone(), th().text), &mut ci);
+    }
     let lines: Vec<&str> = text.lines().map(|l| l.trim_start()).collect();
     for (li, raw) in lines.iter().enumerate() {
         if li > 0 {
