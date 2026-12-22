@@ -64,18 +64,19 @@ impl App {
         let found = self.browser.as_ref().map(|b| b.list()).unwrap_or_default();
         let my_host = current.as_ref().map(|c| c.4);
         let others: Vec<crate::discovery::Found> = found.into_iter().filter(|f| Some(f.addr.port()) != my_host.map(|h| h.port()) || Some(f.addr.ip()) != my_host.map(|h| h.ip())).filter(|f| self.server.is_none() || f.beacon.host != self.s.nickname).collect();
-        egui::SidePanel::left("rail").exact_width(68.0).resizable(false).frame(egui::Frame::new().fill(th().dock)).show(ctx, |ui| {
-            ui.add_space(10.0);
-            // one rail slot: selection pill + 46 px icon; returns (response, icon rect)
+        egui::SidePanel::left("rail").exact_width(RAIL_W).resizable(false).frame(egui::Frame::new().fill(th().dock)).show_separator_line(false).show(ctx, |ui| {
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // one rail slot: selection pill + 48 px icon; returns (response, icon rect)
             let slot = |ui: &mut egui::Ui, sel: bool| -> (egui::Response, Rect) {
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(68.0, 54.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(RAIL_W, 56.0), Sense::click());
                 if sel || resp.hovered() {
-                    let h = if sel { 36.0 } else { 18.0 };
-                    ui.painter().rect_filled(Rect::from_min_size(egui::pos2(r.left(), r.center().y - h / 2.0), Vec2::new(4.0, h)), 2.0, th().strong);
+                    let h = if sel { 40.0 } else { 20.0 };
+                    ui.painter().rect_filled(Rect::from_min_size(egui::pos2(r.left() - 4.0, r.center().y - h / 2.0), Vec2::new(8.0, h)), 4.0, th().strong);
                 }
-                (resp, Rect::from_center_size(r.center(), Vec2::splat(46.0)))
+                (resp, Rect::from_center_size(r.center(), Vec2::splat(48.0)))
             };
-            let round = |hot: bool| if hot { 14u8 } else { 23u8 };
+            let round = |hot: bool| if hot { 16u8 } else { 24u8 };
             // home
             let (r, ir) = slot(ui, self.mode == home::Mode::Home);
             let hot = r.hovered() || self.mode == home::Mode::Home;
@@ -89,9 +90,8 @@ impl App {
             if r.on_hover_text("Direct messages & people").clicked() {
                 self.mode = home::Mode::Home;
             }
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Separator::default().spacing(8.0).shrink(18.0));
-            });
+            let (sep, _) = ui.allocate_exact_size(Vec2::new(RAIL_W, 10.0), Sense::hover());
+            ui.painter().line_segment([sep.center() - Vec2::new(16.0, 0.0), sep.center() + Vec2::new(16.0, 0.0)], Stroke::new(2.0_f32, th().active.to_opaque()));
             let icon_of = |ui: &egui::Ui, ir: Rect, hot: bool, name: &str, b64: Option<&str>, fill: Color32| {
                 let rad = round(hot);
                 match b64.and_then(|b| server_icon(ui.ctx(), b)) {
@@ -146,12 +146,6 @@ impl App {
             if r.on_hover_text(if self.client.is_some() { "Join or host another server" } else { "Host or join a server" }).clicked() {
                 self.mode = home::Mode::Lobby;
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.add_space(10.0);
-                if icon_btn(ui, ic::SETTINGS, th().muted, "Settings").clicked() {
-                    self.show_settings = true;
-                }
-            });
         });
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
@@ -202,53 +196,91 @@ impl App {
             session_ui::register_avatar(ctx, i.id, &i.name, i.avatar.as_deref());
         }
         session_ui::register_avatar(ctx, 1, &self.s.nickname, self.s.avatar.as_deref());
-        egui::SidePanel::left("dm-list").exact_width(250.0).resizable(false).frame(egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border))).show(ctx, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 12, bottom: 8 }).show(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.people_query).hint_text("Find someone").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+        let panel_h = self.user_panel_height();
+        egui::SidePanel::left("dm-list").exact_width(SIDEBAR_W).resizable(false).frame(egui::Frame::new().fill(th().panel)).show_separator_line(false).show(ctx, |ui| {
+            // header: Discord's "Find or start a conversation" box
+            let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+            ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, th().dock));
+            let mut box_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(hr.center(), Vec2::new(hr.width() - 20.0, 28.0))));
+            egui::Frame::new().fill(th().dock.to_opaque()).corner_radius(4.0).inner_margin(egui::Margin::symmetric(6, 2)).show(&mut box_ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.people_query).hint_text(RichText::new("Find or start a conversation").size(13.5)).frame(false).desired_width(f32::INFINITY));
             });
-            ui.add(egui::Separator::default().spacing(0.0));
-            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8)).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).max_height(ui.available_height() - panel_h - 8.0).show(ui, |ui| {
+                egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let (r, resp) = session_ui::row(ui, self.dm_open.is_none(), 40.0);
-                    ui.painter().text(r.left_center() + Vec2::new(12.0, 0.0), Align2::LEFT_CENTER, ic::USERS, FontId::new(17.0, FontFamily::Name("icons".into())), th().muted);
-                    ui.painter().text(r.left_center() + Vec2::new(40.0, 0.0), Align2::LEFT_CENTER, "People", FontId::new(14.5, FontFamily::Name("semibold".into())), th().text);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let (r, resp) = session_ui::row(ui, self.dm_open.is_none(), 42.0);
+                    let col = if self.dm_open.is_none() || resp.hovered() { th().strong } else { th().muted };
+                    ui.painter().text(r.left_center() + Vec2::new(22.0, 0.0), Align2::CENTER_CENTER, ic::USERS, icon_font(20.0), col);
+                    ui.painter().text(r.left_center() + Vec2::new(46.0, 0.0), Align2::LEFT_CENTER, "People", semibold_font(16.0), col);
+                    let online = contacts.iter().filter(|c| c.online).count();
+                    if online > 0 {
+                        ui.painter().text(r.right_center() - Vec2::new(12.0, 0.0), Align2::RIGHT_CENTER, format!("{online} online"), FontId::proportional(12.0), th().faint);
+                    }
                     if resp.clicked() {
                         self.dm_open = None;
                     }
-                    ui.add_space(10.0);
-                    ui.label(semibold("DIRECT MESSAGES", 11.5).color(th().faint));
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(semibold("Direct Messages", 12.5).color(th().faint));
+                    });
+                    ui.add_space(4.0);
                     let mut forget = None;
                     for c in contacts.iter().filter(|c| q.is_empty() || c.profile.name.to_lowercase().contains(&q)) {
                         let sel = self.dm_open.as_deref() == Some(c.profile.uid.as_str());
-                        let (r, resp) = session_ui::row(ui, sel, 44.0);
+                        let (r, resp) = session_ui::row(ui, sel, 42.0);
+                        let hov = resp.hovered();
                         let p = ui.painter();
                         let info = contact_info(c);
-                        session_ui::draw_avatar(p, r.left_center() + Vec2::new(22.0, 0.0), 32.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().panel);
-                        let col = if c.online || sel { th().text } else { th().faint };
-                        let font = if c.unread > 0 { FontId::new(14.0, FontFamily::Name("semibold".into())) } else { FontId::proportional(14.0) };
-                        p.text(r.left_center() + Vec2::new(46.0, -8.0), Align2::LEFT_CENTER, &c.profile.name, font, if c.unread > 0 { th().strong } else { col });
-                        let sub = if c.online { if c.profile.status.is_empty() { "Online".to_string() } else { c.profile.status.clone() } } else { format!("Offline · {}", ago(c.last_seen)) };
-                        p.text(r.left_center() + Vec2::new(46.0, 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.5), th().faint);
+                        let ring = if sel { th().active } else if hov { th().hover } else { th().panel };
+                        session_ui::draw_avatar(p, r.left_center() + Vec2::new(24.0, 0.0), 32.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), ring.to_opaque());
+                        let strong = sel || hov || c.unread > 0;
+                        let col = if strong { th().strong } else if c.online { th().muted } else { th().faint };
+                        let right = if c.unread > 0 { 30.0 } else if hov { 26.0 } else { 6.0 };
+                        let sub = if c.online { c.profile.status.clone() } else { String::new() };
+                        let name_g = p.layout_no_wrap(c.profile.name.clone(), semibold_font(15.5), col);
+                        let max_w = r.width() - 48.0 - right;
+                        let name_g = if name_g.size().x > max_w { p.layout(c.profile.name.clone(), semibold_font(15.5), col, max_w) } else { name_g };
+                        if sub.is_empty() {
+                            p.galley(r.left_center() + Vec2::new(48.0, -name_g.size().y / 2.0), name_g, col);
+                        } else {
+                            p.galley(r.left_center() + Vec2::new(48.0, -name_g.size().y + 1.0), name_g, col);
+                            let sg = p.layout_no_wrap(sub.chars().take(40).collect(), FontId::proportional(12.0), th().faint);
+                            p.galley(r.left_center() + Vec2::new(48.0, 2.0), sg, th().faint);
+                        }
                         if c.unread > 0 {
                             badge(p, r.right_center() - Vec2::new(16.0, 0.0), c.unread, RED);
+                        } else if hov {
+                            let xr = Rect::from_center_size(r.right_center() - Vec2::new(16.0, 0.0), Vec2::splat(18.0));
+                            let xresp = ui.interact(xr, egui::Id::new(("dm-x", &c.profile.uid)), Sense::click());
+                            ui.painter().text(xr.center(), Align2::CENTER_CENTER, ic::X, icon_font(14.0), if xresp.hovered() { th().strong } else { th().faint });
+                            if xresp.on_hover_text("Remove from list").clicked() {
+                                forget = Some(c.profile.uid.clone());
+                            }
                         }
                         if resp.clicked() {
                             self.dm_open = Some(c.profile.uid.clone());
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("Message").clicked() {
+                            if menu_item(ui, ic::MESSAGE, "Message", th().text) {
                                 self.dm_open = Some(c.profile.uid.clone());
                                 ui.close_menu();
                             }
-                            if ui.button(RichText::new("Remove from list").color(RED)).clicked() {
+                            if menu_item(ui, ic::COPY, "Copy Username", th().text) {
+                                ui.ctx().copy_text(c.profile.name.clone());
+                                ui.close_menu();
+                            }
+                            menu_sep(ui);
+                            if menu_item(ui, ic::X, "Remove From List", RED) {
                                 forget = Some(c.profile.uid.clone());
                                 ui.close_menu();
                             }
                         });
                     }
                     if contacts.is_empty() {
-                        ui.label(RichText::new("People you meet in servers show up here, so you can message them any time.").small().color(th().faint));
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("People you meet in servers show up here, so you can message them any time.").size(12.5).color(th().faint));
                     }
                     if let Some(f) = forget {
                         self.confirm = Some(Confirm::Forget(f));

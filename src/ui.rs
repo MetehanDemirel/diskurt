@@ -255,7 +255,30 @@ pub mod ic {
     pub const FILE_TEXT: &str = "\u{e0d0}";
     pub const EXTERNAL: &str = "\u{e0bd}";
     pub const SMILE_PLUS: &str = "\u{e300}";
+    pub const LOCK: &str = "\u{e10e}";
+    pub const PHONE: &str = "\u{e136}";
+    pub const USER_PLUS: &str = "\u{e1a1}";
+    pub const INBOX: &str = "\u{e0fa}";
+    pub const HELP: &str = "\u{e082}";
+    pub const GIFT: &str = "\u{e0e4}";
+    pub const STICKER: &str = "\u{e301}";
+    pub const AT: &str = "\u{e052}";
+    pub const MESSAGE: &str = "\u{e11a}";
+    pub const PIN_OFF: &str = "\u{e2b5}";
+    pub const ARROW_DOWN: &str = "\u{e046}";
+    pub const PIP: &str = "\u{e3b2}";
+    pub const MOUSE: &str = "\u{e1c2}";
+    pub const CIRCLE_X: &str = "\u{e088}";
+    pub const BELL_OFF: &str = "\u{e05e}";
+    pub const CHEVRON_UP: &str = "\u{e074}";
+    pub const CHEVRON_LEFT: &str = "\u{e072}";
+    pub const GAMEPAD: &str = "\u{e0e2}";
+    pub const PAINTBRUSH: &str = "\u{e2e6}";
 }
+
+/// Server rail and channel / DM list widths (Discord's 72 + 240).
+pub const RAIL_W: f32 = 72.0;
+pub const SIDEBAR_W: f32 = 240.0;
 
 pub fn icon(s: &str, size: f32) -> RichText {
     RichText::new(s).family(FontFamily::Name("icons".into())).size(size)
@@ -2544,6 +2567,27 @@ impl App {
 }
 
 impl App {
+    /// Tell the taskbar-icon thread our window, voice state and audio engine.
+    fn feed_taskbar(&self, frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let hwnd = frame.window_handle().ok().and_then(|h| match h.as_raw() {
+            RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+            _ => None,
+        });
+        let in_voice = self.client.as_ref().map(|c| c.session.lock().me().and_then(|u| u.voice).is_some()).unwrap_or(false);
+        let voice = if !in_voice {
+            crate::taskbar::Voice::Off
+        } else if self.deafened {
+            crate::taskbar::Voice::Deafened
+        } else if self.muted {
+            crate::taskbar::Voice::Muted
+        } else {
+            crate::taskbar::Voice::On
+        };
+        let audio = self.client.as_ref().and_then(|c| c.audio.as_ref()).map(|a| a.shared.clone());
+        crate::taskbar::update(hwnd.unwrap_or(0), voice, audio);
+    }
+
     /// DISKURT_UI_STATE (testing/screenshots): comma-separated states opened once the session
     /// has loaded, e.g. `menu:4`, `hover:4`, `picker`, `profile:2`, `settings:appearance`, `home`, `voice:5`.
     fn apply_ui_state(&mut self) {
@@ -2567,6 +2611,13 @@ impl App {
                     self.dm_open = self.peer.contacts.lock().keys().next().cloned();
                 }
                 "voice" => self.view = View::Voice(v.parse().unwrap_or(0)),
+                "join" => {
+                    let id = v.parse().unwrap_or(0);
+                    if let Some(c) = &mut self.client {
+                        c.join_voice(Some(id));
+                    }
+                    self.view = View::Voice(id);
+                }
                 "text" => self.view = View::Text(v.parse().unwrap_or(1)),
                 "settings" => {
                     self.show_settings = true;
@@ -2662,11 +2713,12 @@ impl eframe::App for App {
         [th().bg.r() as f32 / 255.0, th().bg.g() as f32 / 255.0, th().bg.b() as f32 / 255.0, 1.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.styled {
             fix_window_styles();
             self.styled = true;
         }
+        self.feed_taskbar(frame);
         // close button → tray (unless quitting from the tray menu)
         if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && !QUIT.load(Ordering::SeqCst) && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2726,6 +2778,9 @@ impl eframe::App for App {
                 home::Mode::Home => self.home(ctx),
                 home::Mode::Server => self.session(ctx),
                 home::Mode::Lobby => self.lobby(ctx),
+            }
+            if !fullscreen_stage && self.mode != home::Mode::Lobby {
+                self.user_panel(ctx);
             }
             if self.client.is_some() && self.mode != home::Mode::Server {
                 // keep the session ticking (disconnect detection, notifications) while looking elsewhere

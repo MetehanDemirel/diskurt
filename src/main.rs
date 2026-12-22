@@ -18,6 +18,7 @@ mod proto;
 mod remote;
 mod server;
 mod settings;
+mod taskbar;
 mod ui;
 mod video;
 
@@ -87,6 +88,19 @@ fn main() -> eframe::Result<()> {
         });
         drop(tone);
         let _ = std::fs::write(args.get(2).cloned().unwrap_or_else(|| "selftest.txt".into()), format!("{r:?} frames={n} peak={peak:.4} (own tone 0.05; ~0 means diskurt is excluded)"));
+        return Ok(());
+    }
+    // diagnostics: diskurt --render-voice-icons <dir> writes the taskbar voice icon frames as PNGs
+    if args.get(1).map(|a| a == "--render-voice-icons").unwrap_or(false) {
+        let dir = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| ".".into()));
+        for (state, steps) in [(1u8, 6u32), (2, 0), (3, 0)] {
+            for step in 0..=steps {
+                for size in [32u32, 48, 256] {
+                    let px = icon::voice_icon_rgba(size, step as f32 / 6.0, state);
+                    let _ = image::save_buffer(dir.join(format!("voice-{state}-{step}-{size}.png")), &px, size, size, image::ColorType::Rgba8);
+                }
+            }
+        }
         return Ok(());
     }
     // installed copies always start through the launcher, which checks for updates first
