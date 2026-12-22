@@ -84,30 +84,33 @@ pub fn icon_rgba(size: u32) -> Vec<u8> {
     px
 }
 
-/// Taskbar icon while in voice: a speech bubble holding a mic. `level` (0..1) is how loud you're
-/// talking right now — the bubble turns green, grows a little and glows with it. `state`: 1 in
+/// Tray icon while in voice: a speech bubble holding a mic. White while you're quiet; `level`
+/// (0..1, how loud you're talking right now) turns it green and pops it a little. `state`: 1 in
 /// voice, 2 muted, 3 deafened (red bubble, slashed mic).
 #[allow(dead_code)]
-pub fn voice_icon_rgba(size: u32, level: f32, state: u8) -> Vec<u8> {
+pub fn tray_voice_rgba(size: u32, level: f32, state: u8) -> Vec<u8> {
     let s = size as f32;
     let mut px = vec![0u8; (size * size * 4) as usize];
     let off = state >= 2;
     let lv = if off { 0.0 } else { level.clamp(0.0, 1.0) };
-    // colours: idle slate, talking Discord green, muted red
-    let idle = [0x4e as f32, 0x50 as f32, 0x58 as f32];
+    // colours: idle white, talking Discord green, muted red
+    let idle = [0xf2 as f32, 0xf3 as f32, 0xf5 as f32];
     let green = [0x23 as f32, 0xa5 as f32, 0x5a as f32];
     // deafened is a deeper red than muted so the two read differently
     let red = if state == 3 { [0xa1 as f32, 0x2d as f32, 0x2f as f32] } else { [0xda as f32, 0x37 as f32, 0x3c as f32] };
     let bubble_col: [f32; 3] = if off {
         red
     } else if lv > 0.0 {
-        let t = (0.55 + lv * 0.45).min(1.0);
-        [idle[0] + (green[0] - idle[0]) * t, idle[1] + (green[1] - idle[1]) * t, idle[2] + (green[2] - idle[2]) * t]
+        // a lighter green at a whisper, full green when loud
+        let light = [0x57 as f32, 0xd6 as f32, 0x8d as f32];
+        [light[0] + (green[0] - light[0]) * lv, light[1] + (green[1] - light[1]) * lv, light[2] + (green[2] - light[2]) * lv]
     } else {
         idle
     };
+    // mic: dark on the white bubble, white on green / red
+    let mic_col = if !off && lv <= 0.0 { [0x31 as f32, 0x33 as f32, 0x38 as f32] } else { [255.0f32, 255.0, 255.0] };
     // bubble pops up to ~8% bigger with the voice
-    let k = 1.0 + 0.08 * lv;
+    let k = (if size <= 32 { 1.07 } else { 1.0 }) + 0.05 * lv;
     let (cx, cy) = (0.5, 0.45);
     let rbox = |x: f32, y: f32, hx: f32, hy: f32, r: f32| -> f32 {
         let qx = x.abs() - (hx - r);
@@ -140,7 +143,7 @@ pub fn voice_icon_rgba(size: u32, level: f32, state: u8) -> Vec<u8> {
                     let inside = d <= 0.0 || in_tail;
                     if inside {
                         bub += 1.0;
-                    } else if lv > 0.0 && d < 0.07 {
+                    } else if lv > 0.0 && d < 0.07 && size > 32 {
                         glow += 1.0 - d / 0.07;
                     }
                     if !inside {
@@ -178,7 +181,7 @@ pub fn voice_icon_rgba(size: u32, level: f32, state: u8) -> Vec<u8> {
                 c += (bubble_col[i] - c) * (bub / alpha.max(1e-4)).min(1.0);
                 // white mic; the slash cuts through it with a bubble-coloured gap
                 let mic_vis = (mic - slash_gap).max(0.0);
-                c += (255.0 - c) * mic_vis;
+                c += (mic_col[i] - c) * mic_vis;
                 c += (255.0 - c) * slash;
                 col[i] = c;
             }

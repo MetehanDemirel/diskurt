@@ -2818,18 +2818,33 @@ impl App {
         }
 
         let mut control_rect: Option<(u16, Rect)> = None;
+        // fullscreen: everything but the picture fades out after a moment without mouse movement
+        let move_key = egui::Id::new("stage-last-move");
+        if ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed() || i.raw_scroll_delta != Vec2::ZERO) {
+            ctx.data_mut(|d| d.insert_temp(move_key, Instant::now()));
+        }
+        let idle = self.fullscreen && ctx.data(|d| d.get_temp::<Instant>(move_key)).map(|t| t.elapsed().as_secs_f32() > 2.5).unwrap_or(true);
+        if self.fullscreen {
+            if idle && controlling.is_none() {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
             if !self.fullscreen {
-                egui::Frame::new().fill(th().bg).inner_margin(egui::Margin { left: 16, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(icon(ic::VOLUME, 18.0).color(th().faint));
-                        ui.label(semibold(&ch_name, 15.5).color(th().strong));
-                        ui.label(RichText::new(format!("·  {} connected", members.len())).size(12.0).color(th().faint));
-                        if !in_room && ui.add(egui::Button::new(semibold("Join Voice", 13.5).color(Color32::WHITE)).fill(Color32::from_rgb(0x16, 0xa3, 0x4a))).clicked() {
-                            acts.push(Act::JoinVoice(Some(cid)));
-                        }
-                    });
+                let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+                ui.painter().rect_filled(hr, 0.0, th().bg);
+                ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, th().dock));
+                let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(hr.min + Vec2::new(16.0, 0.0), hr.max - Vec2::new(12.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                hui.spacing_mut().item_spacing.x = 8.0;
+                hui.label(icon(ic::VOLUME, 20.0).color(th().faint));
+                hui.label(bold(&ch_name, ts::HEADER).color(th().strong));
+                hui.label(RichText::new(format!("{} connected", members.len())).size(13.0).color(th().faint));
+                hui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !in_room && ui.add(egui::Button::new(semibold("Join Voice", 14.0).color(Color32::WHITE)).fill(GREEN.gamma_multiply(0.85)).corner_radius(4.0).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                        acts.push(Act::JoinVoice(Some(cid)));
+                    }
                 });
             }
             let mut tiles: Vec<(u16, bool)> = Vec::new();
@@ -2885,15 +2900,20 @@ impl App {
                         p.text(r.center(), Align2::CENTER_CENTER, "Connecting to stream…", FontId::proportional(15.0), th().muted);
                         ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     }
-                    if let Some(ctl) = controllers.get(id) {
+                    if let Some(ctl) = controllers.get(id).filter(|_| !idle) {
                         let who = all.get(ctl).map(|u| u.name.clone()).unwrap_or_default();
-                        let txt = if *ctl == my_id { "You're controlling this screen — press Esc to stop".to_string() } else { format!("{who} is controlling this screen") };
-                        let gal = p.layout_no_wrap(txt, FontId::new(12.5, FontFamily::Name("semibold".into())), Color32::WHITE);
-                        let tag = Rect::from_min_size(r.left_top() + Vec2::new(10.0, 10.0), gal.size() + Vec2::new(16.0, 8.0));
-                        p.rect_filled(tag, 6.0, if *ctl == my_id { th().accent.gamma_multiply(0.9) } else { Color32::from_black_alpha(180) });
-                        p.galley(tag.min + Vec2::new(8.0, 4.0), gal, Color32::WHITE);
+                        let mine = *ctl == my_id;
+                        // small pill; in fullscreen it sits top-centre and fades with the rest
+                        let txt = if mine { "Controlling · Esc to stop".to_string() } else { format!("{who} is controlling") };
+                        let gal = p.layout_no_wrap(txt, semibold_font(12.0), Color32::WHITE);
+                        let size = gal.size() + Vec2::new(26.0, 8.0);
+                        let tag = if self.fullscreen { Rect::from_center_size(egui::pos2(r.center().x, r.top() + 18.0), size) } else { Rect::from_min_size(r.left_top() + Vec2::new(10.0, 10.0), size) };
+                        p.rect_filled(tag, size.y / 2.0, if mine { th().accent.gamma_multiply(0.85) } else { Color32::from_black_alpha(170) });
+                        p.circle_filled(tag.left_center() + Vec2::new(10.0, 0.0), 3.5, if mine { Color32::WHITE } else { RED });
+                        p.galley(tag.min + Vec2::new(18.0, 4.0), gal, Color32::WHITE);
                     }
-                    // name tag
+                    // name tag (hidden while a fullscreen stream is idle)
+                    if !idle {
                     let font = FontId::new(12.5, FontFamily::Name("semibold".into()));
                     let gal = p.layout_no_wrap(user.name.clone(), font.clone(), Color32::WHITE);
                     let tag = Rect::from_min_size(r.left_bottom() + Vec2::new(10.0, -32.0), Vec2::new(gal.size().x + 56.0, 22.0));
@@ -2907,8 +2927,9 @@ impl App {
                             p.text(r.right_top() + Vec2::new(-10.0, 10.0), Align2::RIGHT_TOP, st, FontId::monospace(11.0), Color32::from_white_alpha(170));
                         }
                     }
+                    }
                     // hover controls: volume, fullscreen, pop out, remote control, stop watching
-                    if ui.rect_contains_pointer(r) && controlling != Some(*id) {
+                    if ui.rect_contains_pointer(r) && controlling != Some(*id) && !idle {
                         let bar = Rect::from_min_size(egui::pos2(r.right() - 440.0, r.bottom() - 40.0), Vec2::new(430.0, 32.0));
                         let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
                         egui::Frame::new().fill(Color32::from_black_alpha(190)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(6, 1)).show(&mut bu, |ui| {
@@ -2922,7 +2943,7 @@ impl App {
                                 }
                                 self.toasts.push(("Remote control".into(), format!("Asked {} — waiting for them to allow it", user.name), Instant::now(), th().accent));
                             }
-                            if icon_btn(ui, ic::COPY, th().text, if popped { "Bring back into diskurt" } else { "Pop out into its own window" }).clicked() {
+                            if icon_btn(ui, ic::PIP, th().text, if popped { "Bring back into diskurt" } else { "Pop out — stays on top of other apps" }).clicked() {
                                 if popped {
                                     self.popped.remove(id);
                                 } else {
@@ -3140,13 +3161,13 @@ impl App {
     }
 
     /// Picture-in-picture: a watched stream floats over chat; drag it anywhere, click to open the stage.
-    fn mini_player(&mut self, ctx: &egui::Context) {
+    pub(super) fn mini_player(&mut self, ctx: &egui::Context) {
         let Some(c) = self.client.as_ref() else { return };
         let me = c.my_id();
         let Some((id, tex)) = self.textures.iter().map(|(k, v)| (*k, v.0.clone())).find(|(k, _)| *k & !crate::proto::CAM_BIT != me && c.is_watching(*k) && !self.popped.contains(k)) else { return };
         let (name, voice) = c.session.lock().users.get(&id).map(|u| (u.name.clone(), u.voice)).unwrap_or_default();
         let screen = ctx.screen_rect();
-        let right = if self.s.show_members { 232.0 } else { 0.0 };
+        let right = if self.s.show_members && self.mode == super::home::Mode::Server { SIDEBAR_W } else { 0.0 };
         let pw = self.s.pip_size.clamp(240.0, 960.0);
         let size = Vec2::new(pw, pw * 9.0 / 16.0);
         let default = egui::pos2(screen.right() - right - size.x - 24.0, screen.bottom() - size.y - 90.0);
@@ -3162,7 +3183,7 @@ impl App {
                     // pop out into its own always-on-top window (stays over games and other apps)
                     let po = Rect::from_center_size(r.right_top() + Vec2::new(-44.0, 15.0), Vec2::splat(22.0));
                     let por = ui.interact(po, egui::Id::new("pip-pop"), Sense::click());
-                    ui.painter().text(po.center(), Align2::CENTER_CENTER, ic::COPY, FontId::new(14.0, FontFamily::Name("icons".into())), if por.hovered() { th().accent } else { Color32::WHITE });
+                    ui.painter().text(po.center(), Align2::CENTER_CENTER, ic::PIP, icon_font(14.0), if por.hovered() { th().accent } else { Color32::WHITE });
                     if por.on_hover_text("Pop out — stays on top of other apps").clicked() {
                         self.popped.insert(id);
                         return;
@@ -3192,6 +3213,7 @@ impl App {
                     if let Some(v) = voice {
                         self.view = View::Voice(v);
                     }
+                    self.mode = super::home::Mode::Server;
                     self.focused = Some(id);
                 }
             });

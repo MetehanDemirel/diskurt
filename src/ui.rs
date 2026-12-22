@@ -669,7 +669,7 @@ pub struct App {
     wizard: Option<dialogs::Wizard>,
     player: Option<viewers::PlayerView>,
     popped: HashSet<u16>,
-    remote_hidden: bool,
+    remote_expanded: bool,
     /// my own stream preview is paused while diskurt is in the background
     self_paused: bool,
     packs: Vec<Pack>,
@@ -897,7 +897,7 @@ impl App {
             wizard: None,
             player: None,
             popped: HashSet::new(),
-            remote_hidden: false,
+            remote_expanded: false,
             self_paused: false,
             packs: Vec::new(),
             unzips: Vec::new(),
@@ -1052,8 +1052,10 @@ impl App {
 
     fn lobby(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
+            // scrolls when the window is short, so the card never gets cut off
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.10).max(20.0));
+                ui.add_space((ui.available_height() * 0.08).clamp(16.0, 80.0));
                 let tex = match ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new("app-icon"))) {
                     Some(t) => t,
                     None => {
@@ -1064,12 +1066,13 @@ impl App {
                 };
                 ui.add(egui::Image::new(&tex).fit_to_exact_size(Vec2::splat(72.0)));
                 ui.add_space(8.0);
-                ui.label(semibold("diskurt", 34.0).color(th().strong));
-                ui.label(RichText::new("voice · screen share · chat · files — over Radmin or your LAN").color(th().muted));
+                ui.label(bold("diskurt", 34.0).color(th().strong));
+                ui.label(RichText::new("voice · screen share · chat · files — over Radmin or your LAN").size(15.0).color(th().muted));
                 ui.add_space(22.0);
                 egui::Frame::new().fill(th().panel).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(12.0).inner_margin(24.0).show(ui, |ui| {
-                    ui.set_width(420.0);
+                    ui.set_width(440.0);
                     ui.vertical(|ui| {
+                        let full = ui.available_width();
                         section(ui, "DISPLAY NAME");
                         ui.add(egui::TextEdit::singleline(&mut self.s.nickname).char_limit(32).desired_width(f32::INFINITY).margin(Vec2::new(10.0, 8.0)));
                         ui.add_space(10.0);
@@ -1080,7 +1083,7 @@ impl App {
                             cols[1].add(egui::TextEdit::singleline(&mut self.s.password).password(true).hint_text("optional").desired_width(f32::INFINITY).margin(Vec2::new(10.0, 6.0)));
                         });
                         ui.add_space(16.0);
-                        let wide = |t: &str, fill: Color32| egui::Button::new(semibold(t, 15.0).color(Color32::WHITE)).fill(fill).corner_radius(8.0).min_size(Vec2::new(372.0, 40.0));
+                        let wide = |t: &str, fill: Color32| egui::Button::new(semibold(t, 15.0).color(Color32::WHITE)).fill(fill).corner_radius(8.0).min_size(Vec2::new(full, 44.0));
                         let busy = self.client.as_ref().map(|c| c.session.lock().server_name());
                         if let Some(name) = &busy {
                             egui::Frame::new().fill(th().accent.gamma_multiply(0.15)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
@@ -1144,13 +1147,13 @@ impl App {
                             self.join_addr(ctx, a);
                         }
                         ui.add_space(4.0);
-                        if ui.add(egui::Label::new(RichText::new(if self.show_manual { "▾ Join by IP" } else { "▸ Join by IP" }).size(12.5).color(th().faint)).sense(Sense::click())).clicked() {
+                        if ui.add(egui::Label::new(RichText::new(format!("{}  Join by IP", if self.show_manual { ic::CHEVRON_DOWN } else { ic::CHEVRON_RIGHT })).family(FontFamily::Name("icons".into())).size(13.0).color(th().muted)).sense(Sense::click())).clicked() {
                             self.show_manual = !self.show_manual;
                         }
                         if self.show_manual {
                             ui.horizontal(|ui| {
-                                let r = ui.add(egui::TextEdit::singleline(&mut self.s.host_addr).hint_text("their IP, e.g. 26.12.34.56").desired_width(270.0).margin(Vec2::new(10.0, 8.0)));
-                                let go = ui.add_enabled(busy.is_none(), egui::Button::new(semibold("Join", 14.0).color(Color32::WHITE)).fill(th().active).corner_radius(8.0).min_size(Vec2::new(90.0, 34.0))).clicked();
+                                let r = ui.add(egui::TextEdit::singleline(&mut self.s.host_addr).hint_text("their IP, e.g. 26.12.34.56").desired_width(full - 104.0).margin(Vec2::new(10.0, 8.0)));
+                                let go = ui.add_enabled(busy.is_none(), egui::Button::new(semibold("Join", 14.0).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0).min_size(Vec2::new(90.0, 34.0))).clicked();
                                 if busy.is_none() && (go || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
                                     self.join_text(ctx);
                                 }
@@ -1175,6 +1178,8 @@ impl App {
                         });
                     });
                 });
+                ui.add_space(24.0);
+            });
             });
         });
     }
@@ -2567,13 +2572,8 @@ impl App {
 }
 
 impl App {
-    /// Tell the taskbar-icon thread our window, voice state and audio engine.
-    fn feed_taskbar(&self, frame: &eframe::Frame) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let hwnd = frame.window_handle().ok().and_then(|h| match h.as_raw() {
-            RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
-            _ => None,
-        });
+    /// Tell the tray-icon thread our voice state and audio engine.
+    fn feed_taskbar(&self) {
         let in_voice = self.client.as_ref().map(|c| c.session.lock().me().and_then(|u| u.voice).is_some()).unwrap_or(false);
         let voice = if !in_voice {
             crate::taskbar::Voice::Off
@@ -2585,7 +2585,7 @@ impl App {
             crate::taskbar::Voice::On
         };
         let audio = self.client.as_ref().and_then(|c| c.audio.as_ref()).map(|a| a.shared.clone());
-        crate::taskbar::update(hwnd.unwrap_or(0), voice, audio);
+        crate::taskbar::update(voice, audio);
     }
 
     /// DISKURT_UI_STATE (testing/screenshots): comma-separated states opened once the session
@@ -2713,12 +2713,12 @@ impl eframe::App for App {
         [th().bg.r() as f32 / 255.0, th().bg.g() as f32 / 255.0, th().bg.b() as f32 / 255.0, 1.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.styled {
             fix_window_styles();
             self.styled = true;
         }
-        self.feed_taskbar(frame);
+        self.feed_taskbar();
         // close button → tray (unless quitting from the tray menu)
         if ctx.input(|i| i.viewport().close_requested()) && self.s.close_to_tray && !QUIT.load(Ordering::SeqCst) && self._tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2781,6 +2781,10 @@ impl eframe::App for App {
             }
             if !fullscreen_stage && self.mode != home::Mode::Lobby {
                 self.user_panel(ctx);
+            }
+            // the stream you're watching keeps floating while you read DMs
+            if self.mode == home::Mode::Home && self.client.is_some() {
+                self.mini_player(ctx);
             }
             if self.client.is_some() && self.mode != home::Mode::Server {
                 // keep the session ticking (disconnect detection, notifications) while looking elsewhere

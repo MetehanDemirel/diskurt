@@ -487,7 +487,7 @@ impl App {
             (ss.control_requests.clone(), ss.controllers.get(&ss.my_id).copied(), names)
         };
         if requests.is_empty() && controller.is_none() {
-            self.remote_hidden = false;
+            self.remote_expanded = false;
             return;
         }
         if !requests.is_empty() && self.s.flash_taskbar && !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
@@ -495,8 +495,9 @@ impl App {
         }
         let (mx, my, _mw, mh) = crate::remote::monitor_rect(self.s.monitor).unwrap_or((0, 0, 1920, 1080));
         let ppp = ctx.native_pixels_per_point().unwrap_or(1.0);
-        let small = self.remote_hidden && requests.is_empty();
-        let size = if small { [150.0, 34.0] } else { [430.0, if requests.is_empty() { 96.0 } else { 70.0 + 46.0 * requests.len() as f32 }] };
+        // while someone is in control, stay a small pill unless expanded (it sits over games)
+        let small = !self.remote_expanded && requests.is_empty();
+        let size = if small { [330.0, 36.0] } else { [430.0, if requests.is_empty() { 96.0 } else { 70.0 + 46.0 * requests.len() as f32 }] };
         let pos = egui::pos2(mx as f32 / ppp + 16.0, (my + mh) as f32 / ppp - size[1] - 64.0);
         let mut answers: Vec<(u16, bool)> = Vec::new();
         let mut stop = false;
@@ -507,10 +508,18 @@ impl App {
             |ctx, _| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x18, 0x18, 0x1b)).stroke(Stroke::new(1.5_f32, if controller.is_some() { RED } else { th().accent })).inner_margin(10.0)).show(ctx, |ui| {
                     if small {
-                        let r = ui.add(egui::Label::new(RichText::new("● Remote control on").color(RED).strong()).sense(Sense::click()));
-                        if r.on_hover_text("Show").clicked() {
-                            toggle = true;
-                        }
+                        let n = controller.and_then(|c| names.get(&c).cloned()).unwrap_or_default();
+                        ui.horizontal_centered(|ui| {
+                            let r = ui.add(egui::Label::new(RichText::new(format!("● {n} has control · Ctrl+Alt+Q")).size(12.5).color(Color32::WHITE).strong()).truncate().sense(Sense::click()));
+                            if r.on_hover_text("Show details").clicked() {
+                                toggle = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new(RichText::new("Stop").size(12.0).color(Color32::WHITE)).fill(RED.gamma_multiply(0.85)).corner_radius(4.0)).clicked() {
+                                    stop = true;
+                                }
+                            });
+                        });
                         return;
                     }
                     for r in &requests {
@@ -533,7 +542,7 @@ impl App {
                             if ui.add(egui::Button::new(RichText::new("Stop remote control").color(Color32::WHITE)).fill(RED.gamma_multiply(0.85))).clicked() {
                                 stop = true;
                             }
-                            if ui.button("Hide").on_hover_text("Shrink this notice").clicked() {
+                            if ui.button("Shrink").on_hover_text("Make this notice small").clicked() {
                                 toggle = true;
                             }
                         });
@@ -543,7 +552,7 @@ impl App {
             },
         );
         if toggle {
-            self.remote_hidden = !self.remote_hidden;
+            self.remote_expanded = !self.remote_expanded;
         }
         for (to, ok) in answers {
             c.answer_control(to, ok);

@@ -96,7 +96,7 @@ fn main() -> eframe::Result<()> {
         for (state, steps) in [(1u8, 6u32), (2, 0), (3, 0)] {
             for step in 0..=steps {
                 for size in [32u32, 48, 256] {
-                    let px = icon::voice_icon_rgba(size, step as f32 / 6.0, state);
+                    let px = icon::tray_voice_rgba(size, step as f32 / 6.0, state);
                     let _ = image::save_buffer(dir.join(format!("voice-{state}-{step}-{size}.png")), &px, size, size, image::ColorType::Rgba8);
                 }
             }
