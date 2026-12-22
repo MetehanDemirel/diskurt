@@ -354,6 +354,15 @@ fn mix_block(sh: &Shared, mix: &mut [f32], lim: &mut f32) {
             }
         }
     }
+    // soft knee above 0.6: boosted (already loud) stream sound gets louder instead of the
+    // limiter just pulling it back down
+    const KNEE: f32 = 0.6;
+    for s in mix.iter_mut() {
+        let a = s.abs();
+        if a > KNEE {
+            *s = s.signum() * (KNEE + (1.0 - KNEE) * ((a - KNEE) / (1.0 - KNEE)).tanh());
+        }
+    }
     // peak limiter: instant attack, ~150 ms release, so boosted voices don't clip
     const CEIL: f32 = 0.97;
     for f in mix.chunks_mut(2) {
@@ -529,11 +538,14 @@ impl Engine {
                         if duck {
                             let now = Instant::now();
                             // also while muted: a monitored mic would otherwise leak through the stream
-                            let thr = sh.cfg.read().threshold_db.max(-60.0);
+                            // a little below the voice gate so quiet words count too
+                            let thr = sh.cfg.read().threshold_db.max(-60.0) - 6.0;
                             if sh.transmitting.load(Ordering::Relaxed) || sh.mic_db() > thr {
-                                talk_until = now + Duration::from_millis(350);
+                                talk_until = now + Duration::from_millis(450);
                             }
-                            let target = if now < talk_until { 0.08 } else { 1.0 };
+                            // fully off while you talk: whatever replays your mic on this PC
+                            // (sidetone, "listen to this device", Sonar / G HUB) can't reach viewers
+                            let target = if now < talk_until { 0.0 } else { 1.0 };
                             // ~20 ms down, ~400 ms back up, smoothed per sample
                             let k = if target < gain { 1.0 / 960.0 } else { 1.0 / 19_200.0 };
                             for f in frame.chunks_mut(2) {

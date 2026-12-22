@@ -159,6 +159,15 @@ fn banner_tex(ctx: &egui::Context, b64: &str) -> Option<egui::TextureHandle> {
     })
 }
 
+/// A picture filling `r` without stretching: the middle of it, cropped to `r`'s shape (any
+/// banner / avatar ratio looks right).
+pub fn paint_cover(p: &egui::Painter, r: Rect, tex: &egui::TextureHandle, radius: egui::CornerRadius) {
+    let ts = tex.size_vec2();
+    let k = (r.width() / ts.x).max(r.height() / ts.y);
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), Vec2::new((r.width() / (ts.x * k)).min(1.0), (r.height() / (ts.y * k)).min(1.0)));
+    p.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(tex.id(), uv));
+}
+
 /// A texture painted into a rounded rectangle (a circle when the radius is half the size).
 pub fn paint_tex(p: &egui::Painter, r: Rect, tex: egui::TextureId, radius: egui::CornerRadius) {
     p.add(egui::epaint::RectShape::filled(r, radius, Color32::WHITE).with_texture(tex, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))));
@@ -166,10 +175,10 @@ pub fn paint_tex(p: &egui::Painter, r: Rect, tex: egui::TextureId, radius: egui:
 
 pub fn draw_avatar(p: &egui::Painter, center: Pos2, size: f32, id: u16, color: u32, name: &str, speaking: bool, dot: Option<Color32>, ring_bg: Color32) {
     let col = user_color(id, color);
-    let pic = AVATARS.with(|a| a.borrow().get(&(id, name.to_string())).map(|x| x.1.id()));
+    let pic = AVATARS.with(|a| a.borrow().get(&(id, name.to_string())).map(|x| x.1.clone()));
     p.circle_filled(center, size / 2.0, col);
-    if let Some(t) = pic {
-        paint_tex(p, Rect::from_center_size(center, Vec2::splat(size)), t, egui::CornerRadius::same((size / 2.0).min(255.0) as u8));
+    if let Some(t) = &pic {
+        paint_cover(p, Rect::from_center_size(center, Vec2::splat(size)), t, egui::CornerRadius::same((size / 2.0).min(255.0) as u8));
     }
     if speaking {
         p.circle_stroke(center, size / 2.0 + 1.5, Stroke::new(2.5_f32, GREEN));
@@ -206,7 +215,7 @@ pub fn profile_card_ext(ui: &mut egui::Ui, u: &UserInfo, roles: &[crate::proto::
         let top = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
         ui.painter().rect_filled(banner, top, col.gamma_multiply(0.75));
         if let Some(t) = u.banner.as_deref().and_then(|b| banner_tex(ui.ctx(), b)) {
-            paint_tex(ui.painter(), banner, t.id(), top);
+            paint_cover(ui.painter(), banner, &t, top);
         }
         // avatar with a ring cut out of the banner, presence dot bottom-right
         let ac = banner.left_bottom() + Vec2::new(16.0 + 44.0, 0.0);
@@ -350,6 +359,7 @@ impl App {
                 self.peer.seen(u, &server_name);
             }
         }
+        self.voice_rules();
         self.own_preview(ctx);
         self.upload_frames(ctx);
         if self.mode != super::home::Mode::Server {
@@ -364,12 +374,49 @@ impl App {
         }
     }
 
+    /// Streams belong to a voice channel, like Discord: you watch the ones in your room, and
+    /// leaving the room ends yours and closes theirs.
+    fn voice_rules(&mut self) {
+        let Some(c) = self.client.as_mut() else { return };
+        let me = c.my_id();
+        let (my_voice, rooms): (Option<u32>, HashMap<u16, Option<u32>>) = {
+            let ss = c.session.lock();
+            (ss.me().and_then(|u| u.voice), ss.users.iter().map(|(k, u)| (*k, u.voice)).collect())
+        };
+        // I left or switched rooms: my screen share and camera stop
+        if self.last_voice.is_some() && my_voice != self.last_voice {
+            if c.streamer.is_some() {
+                c.stop_stream();
+            }
+            if c.cam_streamer.is_some() {
+                c.stop_camera();
+            }
+        }
+        self.last_voice = my_voice;
+        // streams from people who aren't in my room (any more) close
+        for id in c.watched_ids() {
+            let owner = id & !crate::proto::CAM_BIT;
+            let fresh = self.watch_started.get(&id).map(|t| t.elapsed().as_secs_f32() < 3.0).unwrap_or(false);
+            if owner == me || fresh {
+                continue;
+            }
+            let theirs = rooms.get(&owner).copied().flatten();
+            if theirs.is_none() || theirs != my_voice {
+                c.watch(id, false);
+                self.popped.remove(&id);
+                if self.focused == Some(id) {
+                    self.focused = None;
+                }
+            }
+        }
+    }
+
     /// Alt+↑/↓ switches text channels, Ctrl+Shift+M / D mute and deafen.
     fn session_shortcuts(&mut self, ctx: &egui::Context) {
-        let (up, down, mute, deaf) = ctx.input(|i| {
+        // (Ctrl+Shift+M / D are global, see hotkeys.rs)
+        let (up, down) = ctx.input(|i| {
             let alt = i.modifiers.alt && !i.modifiers.ctrl;
-            let cs = i.modifiers.ctrl && i.modifiers.shift;
-            (alt && i.key_pressed(egui::Key::ArrowUp), alt && i.key_pressed(egui::Key::ArrowDown), cs && i.key_pressed(egui::Key::M), cs && i.key_pressed(egui::Key::D))
+            (alt && i.key_pressed(egui::Key::ArrowUp), alt && i.key_pressed(egui::Key::ArrowDown))
         });
         if up || down {
             if let (Some(c), View::Text(cur)) = (&self.client, self.view) {
@@ -381,9 +428,6 @@ impl App {
                     }
                 }
             }
-        }
-        if mute || deaf {
-            self.apply(vec![if mute { Act::ToggleMute } else { Act::ToggleDeafen }]);
         }
     }
 
@@ -553,8 +597,9 @@ impl App {
         egui::Window::new("Go Live").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.set_width(440.0);
             section(ui, "SCREEN");
-            if mons.is_empty() {
-                ui.label(RichText::new("Couldn't list screens — using screen #1.").color(th().muted));
+            let mons = if mons.is_empty() { vec![(0u32, "Main screen".to_string())] } else { mons };
+            if self.s.capture == "camera" {
+                self.s.capture = "ddagrab".into();
             }
             ui.horizontal_wrapped(|ui| {
                 for (i, label) in &mons {
@@ -573,27 +618,6 @@ impl App {
                     }
                 }
             });
-            let cams: Vec<String> = match ctx.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))) {
-                Some(c) => c,
-                None => {
-                    let c = video::list_cameras(&self.s);
-                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("cams"), c.clone()));
-                    c
-                }
-            };
-            if !cams.is_empty() {
-                ui.add_space(6.0);
-                section(ui, "OR A CAMERA");
-                ui.horizontal_wrapped(|ui| {
-                    for cam in &cams {
-                        let sel = self.s.capture == "camera" && self.s.camera == *cam;
-                        if ui.add(egui::Button::new(format!("📷 {cam}")).fill(if sel { th().accent } else { th().active })).clicked() {
-                            self.s.capture = "camera".into();
-                            self.s.camera = cam.clone();
-                        }
-                    }
-                });
-            }
             ui.add_space(8.0);
             section(ui, "QUALITY");
             ui.horizontal_wrapped(|ui| {
@@ -614,7 +638,7 @@ impl App {
                 warn(ui, "This is more than Radmin usually carries (~2.5–3 Mbps) — viewers may stutter.");
             }
             ui.add_space(6.0);
-            ui.checkbox(&mut self.s.share_audio, "Share sound (everything except diskurt)");
+            toggle_row(ui, &mut self.s.share_audio, "Share sound", "Everything your PC plays except diskurt");
             ui.add_space(8.0);
             if ui.add(egui::Button::new(semibold("Go Live", 15.0).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0).min_size(Vec2::new(440.0, 38.0))).clicked() {
                 go = true;
@@ -709,6 +733,9 @@ impl App {
                 Act::Send(m) => c.send(m),
                 Act::JoinVoice(ch) => c.join_voice(ch),
                 Act::Watch(u, on) => {
+                    if on {
+                        self.watch_started.insert(u, Instant::now());
+                    }
                     c.watch(u, on);
                     self.focused = if on { Some(u) } else { None };
                 }
@@ -736,6 +763,9 @@ impl App {
                             a.shared.play(if self.muted { audio::Sfx::Mute } else { audio::Sfx::Unmute });
                         }
                     }
+                }
+                Act::Camera if settings.camera_disabled && c.cam_streamer.is_none() => {
+                    self.toasts.push(("Camera is disabled".into(), "Right-click the camera button (or Settings → Screen Share) to enable it.".into(), Instant::now(), YELLOW));
                 }
                 Act::Camera => {
                     if c.cam_streamer.is_some() {
@@ -1093,9 +1123,22 @@ impl App {
                                 ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), if on { Color32::WHITE } else if enabled { th().text } else { th().faint });
                                 resp.on_hover_text(tip).clicked()
                             };
-                            if big(&mut cols[0], ic::VIDEO, camming, if camming { "Turn Off Camera" } else { "Turn On Camera" }, self.ffmpeg_ok) {
+                            let cam_off = self.s.camera_disabled && !camming;
+                            let cam_tip = if camming { "Turn Off Camera" } else if cam_off { "Camera disabled · right-click to enable" } else { "Turn On Camera · right-click to disable" };
+                            if big(&mut cols[0], if cam_off { ic::VIDEO_OFF } else { ic::VIDEO }, camming, cam_tip, self.ffmpeg_ok && !cam_off) {
                                 acts.push(Act::Camera);
                             }
+                            let cam_rect = cols[0].min_rect();
+                            let cr = cols[0].interact(cam_rect, egui::Id::new("cam-btn-menu"), Sense::click());
+                            cr.context_menu(|ui| {
+                                if menu_item(ui, if self.s.camera_disabled { ic::VIDEO } else { ic::VIDEO_OFF }, if self.s.camera_disabled { "Enable Camera" } else { "Disable Camera" }, if self.s.camera_disabled { th().text } else { RED }) {
+                                    self.s.camera_disabled = !self.s.camera_disabled;
+                                    if self.s.camera_disabled && camming {
+                                        acts.push(Act::Camera);
+                                    }
+                                    ui.close_menu();
+                                }
+                            });
                             if big(&mut cols[1], ic::MONITOR_UP, streaming, if streaming { "Stop Streaming" } else { "Share Your Screen" }, self.ffmpeg_ok) {
                                 acts.push(Act::Stream);
                             }
@@ -1109,7 +1152,8 @@ impl App {
                     ui.set_width(w - 12.0);
                     ui.set_height(40.0);
                     ui.horizontal_centered(|ui| {
-                        let who_w = (w - 12.0 - 4.0 * 34.0 - 8.0).max(80.0);
+                        // mic ▾ · headset ▾ · gear, evenly spaced and flush with the right edge
+                        let who_w = (w - 12.0 - (44.0 + 44.0 + 34.0) - 2.0 * 4.0).max(80.0);
                         let (wr, wresp) = ui.allocate_exact_size(Vec2::new(who_w, 40.0), Sense::click());
                         if wresp.hovered() {
                             ui.painter().rect_filled(wr, 6.0, th().hover.to_opaque());
@@ -1176,6 +1220,7 @@ impl App {
                             } else {
                                 (if self.deafened { ic::HEADPHONE_OFF } else { ic::HEADPHONES }, self.deafened, if self.deafened { "Undeafen" } else { "Deafen" })
                             };
+                            ui.add_space(4.0);
                             let (r, _) = ui.allocate_exact_size(Vec2::new(44.0, 32.0), Sense::hover());
                             let main = Rect::from_min_max(r.min, egui::pos2(r.left() + 30.0, r.bottom()));
                             let chev = Rect::from_min_max(egui::pos2(r.left() + 30.0, r.top()), r.max);
@@ -1197,8 +1242,11 @@ impl App {
                                 ui.memory_mut(|m| m.toggle_popup(pid));
                             }
                             let devs = if kind == 0 { self.in_devs.clone() } else { self.out_devs.clone() };
+                            // as wide as the longest device name (within reason)
+                            let longest = devs.iter().map(|d| ui.painter().layout_no_wrap(d.clone(), semibold_font(14.0), Color32::WHITE).size().x).fold(160.0f32, f32::max);
                             egui::popup_above_or_below_widget(ui, pid, &cresp, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                                ui.set_min_width(260.0);
+                                ui.set_min_width((longest + 52.0).min(480.0));
+                                ui.set_max_width(480.0);
                                 restart |= dev_menu(ui, kind == 0, &mut self.s, &devs);
                                 menu_sep(ui);
                                 if menu_item(ui, ic::SETTINGS, "Voice Settings", th().text) {
@@ -1206,7 +1254,12 @@ impl App {
                                 }
                             });
                         }
-                        if icon_btn(ui, ic::SETTINGS, th().text, "User Settings").clicked() {
+                        let (gr, gresp) = ui.allocate_exact_size(Vec2::new(34.0, 32.0), Sense::click());
+                        if gresp.hovered() {
+                            ui.painter().rect_filled(gr, 6.0, th().hover.to_opaque());
+                        }
+                        ui.painter().text(gr.center(), Align2::CENTER_CENTER, ic::SETTINGS, icon_font(18.0), th().text);
+                        if gresp.on_hover_text("User Settings").clicked() {
                             acts.push(Act::Settings(Tab::Profile));
                         }
                         if restart {
@@ -1356,7 +1409,7 @@ impl App {
                             self.profile_card = Some((u.id, egui::pos2(resp.rect.left() - 316.0, resp.rect.top())));
                         }
                         let u2 = (*u).clone();
-                        resp.context_menu(|ui| self.user_menu(ui, &u2, my_id, my_rank, &mut acts));
+                        resp.context_menu(|ui| self.user_menu(ui, &u2, my_id, my_rank, false, &mut acts));
                     }
                 }
                 if !offline.is_empty() {
@@ -1383,9 +1436,9 @@ impl App {
     }
 
     /// Right-click menu for a person (member list, voice channel, chat avatar).
-    fn user_menu(&mut self, ui: &mut egui::Ui, u: &UserInfo, my_id: u16, my_rank: u8, acts: &mut Vec<Act>) {
+    fn user_menu(&mut self, ui: &mut egui::Ui, u: &UserInfo, my_id: u16, my_rank: u8, from_card: bool, acts: &mut Vec<Act>) {
         ui.set_min_width(220.0);
-        if menu_item(ui, ic::USER, "Profile", th().text) {
+        if !from_card && menu_item(ui, ic::USER, "Profile", th().text) {
             self.profile_card = Some((u.id, ui.ctx().pointer_hover_pos().unwrap_or_default()));
             ui.close_menu();
         }
@@ -1414,7 +1467,7 @@ impl App {
             if u.stream.is_some() {
                 ui.label(semibold("Stream Volume", 12.0).color(th().muted));
                 let v = self.s.stream_volumes.entry(u.name.clone()).or_insert(1.0);
-                ui.add(egui::Slider::new(v, 0.0..=4.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                ui.add(egui::Slider::new(v, 0.0..=8.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
             }
             if my_rank >= 2 && u.rank() < my_rank {
                 menu_sep(ui);
@@ -1483,12 +1536,12 @@ impl App {
                 let resp = ui.interact(r, egui::Id::new("profile-more"), Sense::click());
                 ui.painter().circle_filled(r.center(), 15.0, Color32::from_black_alpha(if resp.hovered() { 200 } else { 140 }));
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, ic::MORE, icon_font(16.0), Color32::WHITE);
-                resp.context_menu(|ui| self.user_menu(ui, &u, my_id, my_rank, acts));
+                resp.context_menu(|ui| self.user_menu(ui, &u, my_id, my_rank, true, acts));
                 if resp.clicked() {
                     // left click opens the same menu
                     ui.ctx().memory_mut(|m| m.open_popup(egui::Id::new("profile-more-menu")));
                 }
-                egui::popup_below_widget(ui, egui::Id::new("profile-more-menu"), &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| self.user_menu(ui, &u, my_id, my_rank, acts));
+                egui::popup_below_widget(ui, egui::Id::new("profile-more-menu"), &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| self.user_menu(ui, &u, my_id, my_rank, true, acts));
             }
         });
         // ignore the click that opened the card (same pass), close on any later click outside or Esc
@@ -1603,14 +1656,29 @@ impl App {
             }
 
             let composer_h = 64.0 + if self.reply_to.is_some() || self.editing.is_some() { 30.0 } else { 0.0 } + self.chat_input.matches('\n').count().min(6) as f32 * 19.0;
+            // only the newest messages are laid out; scrolling to the top loads older ones
+            let win_key = egui::Id::new(("chat-window", cid));
+            // (window, grew last frame from (offset, height), offset to restore this frame)
+            type Win = (usize, Option<(f32, f32)>, Option<f32>);
+            let (mut window, keep, fix): Win = ctx.data(|d| d.get_temp(win_key)).unwrap_or((80, None, None));
+            if let Some(j) = self.jump_to {
+                if let Some(pos) = msgs.iter().position(|m| m.id == j) {
+                    window = window.max(msgs.len() - pos + 20);
+                }
+            }
+            let start = msgs.len().saturating_sub(window);
             let mut sa = egui::ScrollArea::vertical().drag_to_scroll(false).max_height(ui.available_height() - composer_h - self.pending_h()).auto_shrink([false, false]).stick_to_bottom(self.jump_to.is_none());
             if self.jump_to.is_some() {
                 sa = sa.animated(true);
             }
+            if let Some(o) = fix {
+                // older messages were added above: stay on the same message
+                sa = sa.vertical_scroll_offset(o);
+            }
             let go_bottom = std::mem::take(&mut self.scroll_bottom);
             let out = sa.show(ui, |ui| {
                 ui.add_space(16.0);
-                if msgs.len() < 300 {
+                if start == 0 && msgs.len() < 300 {
                     ui.horizontal(|ui| {
                         ui.add_space(20.0);
                         ui.vertical(|ui| {
@@ -1631,13 +1699,14 @@ impl App {
                 {
                     let hk = egui::Id::new("msg-hover");
                     let held: Option<u64> = ctx.data(|d| d.get_temp(hk));
-                    if held.map(|h| !msgs.iter().any(|m| m.id == h)).unwrap_or(true) || !ui.ui_contains_pointer() {
+                    if held.map(|h| !msgs.iter().any(|m| m.id == h)).unwrap_or(true) {
                         ctx.data_mut(|d| d.insert_temp(hk.with("tb"), false));
                     }
                 }
-                let mut prev: Option<&Message> = None;
+                let mut toolbar_drawn = false;
+                let mut prev: Option<&Message> = start.checked_sub(1).map(|i| &msgs[i]);
                 let author_key = |m: &Message| if m.uid.is_empty() { format!("#{}", m.from) } else { m.uid.clone() };
-                for (mi, m) in msgs.iter().enumerate() {
+                for (mi, m) in msgs.iter().enumerate().skip(start) {
                     let mine = mine_flags[mi];
                     let day = (m.ts as i64 + off).div_euclid(86_400);
                     let new_day = prev.map(|p| (p.ts as i64 + off).div_euclid(86_400) != day).unwrap_or(true);
@@ -1680,7 +1749,7 @@ impl App {
                     let bg_idx = ui.painter().add(egui::Shape::Noop);
                     if let Some(rid) = m.reply_to {
                         let r = msgs.iter().find(|x| x.id == rid);
-                        ui.horizontal(|ui| {
+                        let line = ui.horizontal(|ui| {
                             ui.add_space(16.0 + avatar_sz / 2.0);
                             ui.label(icon(ic::REPLY, 12.0).color(th().faint));
                             match r {
@@ -1696,6 +1765,17 @@ impl App {
                                 }
                             }
                         });
+                        // the whole line (arrow, name, text) jumps to the original
+                        if r.is_some() {
+                            let hit = Rect::from_min_max(line.response.rect.min + Vec2::new(16.0 + avatar_sz / 2.0 - 4.0, -2.0), egui::pos2(line.response.rect.right().min(line.response.rect.left() + 760.0), line.response.rect.bottom() + 2.0));
+                            let jr = ui.interact(hit, egui::Id::new(("reply-jump", m.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Jump to message");
+                            if jr.hovered() {
+                                ui.painter().rect_filled(hit, 4.0, th().hover.gamma_multiply(0.6));
+                            }
+                            if jr.clicked() {
+                                self.jump_to = Some(rid);
+                            }
+                        }
                     }
                     ui.horizontal_top(|ui| {
                         ui.add_space(16.0);
@@ -1717,7 +1797,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if !grouped {
                                 ui.horizontal(|ui| {
-                                    let n = ui.add(egui::Label::new(semibold(&m.name, 15.5).color(name_col)).sense(Sense::click()));
+                                    let n = ui.add(egui::Label::new(semibold(&m.name, 15.5).color(name_col)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if n.clicked() && author.is_some() {
                                         self.profile_card = Some((m.from, n.rect.right_top() + Vec2::new(8.0, 0.0)));
                                     }
@@ -1811,7 +1891,8 @@ impl App {
                         let y = (rect.top() - 18.0).max(clip.top() + 4.0);
                         let tb_pos = egui::pos2(rect.right() - 20.0 - size.x, y);
                         let mut react_btn: Option<Rect> = None;
-                        let area = egui::Area::new(egui::Id::new("msg-toolbar")).fixed_pos(tb_pos).order(egui::Order::Middle).show(ctx, |ui| {
+                        toolbar_drawn = true;
+                        let area = egui::Area::new(egui::Id::new("msg-toolbar")).fixed_pos(tb_pos).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
                             egui::Frame::new().fill(th().card.to_opaque()).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).inner_margin(2.0).shadow(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) }).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
@@ -1868,6 +1949,9 @@ impl App {
                         }
                     }
                 }
+                if !toolbar_drawn {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("msg-hover").with("tb"), false));
+                }
                 ui.add_space(14.0);
                 if go_bottom {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -1881,16 +1965,31 @@ impl App {
                     self.msg_menu = None;
                 }
             }
+            let next: Win = if let Some((old_off, old_h)) = keep {
+                (window, None, Some(old_off + (out.content_size.y - old_h).max(0.0)))
+            } else if fix.is_none() && start > 0 && out.state.offset.y < 60.0 && out.content_size.y > out.inner_rect.height() {
+                (window + 60, Some((out.state.offset.y, out.content_size.y)), None)
+            } else {
+                (window, None, None)
+            };
+            ctx.data_mut(|d| d.insert_temp(win_key, next));
             let at_bottom = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - 40.0;
             if at_bottom || self.seen_count > msgs.len() {
                 self.seen_count = msgs.len();
             }
-            if !at_bottom {
-                let unseen = msgs.len().saturating_sub(self.seen_count);
-                let label = if unseen > 0 { format!("{unseen} new message{}  ↓", if unseen == 1 { "" } else { "s" }) } else { "Jump to latest  ↓".to_string() };
-                let r = Rect::from_center_size(egui::pos2(out.inner_rect.center().x, out.inner_rect.bottom() - 26.0), Vec2::new(200.0, 30.0));
-                if ui.put(r, egui::Button::new(semibold(label, 13.0).color(Color32::WHITE)).fill(if unseen > 0 { RED.gamma_multiply(0.9) } else { th().accent }).corner_radius(15.0)).clicked() {
+            let unseen = msgs.len().saturating_sub(self.seen_count);
+            let from_bottom = out.content_size.y - (out.state.offset.y + out.inner_rect.height());
+            if !at_bottom && (from_bottom > out.inner_rect.height() * 1.5 || unseen > 0) {
+                let text = if unseen > 0 { format!("{unseen} new message{}", if unseen == 1 { "" } else { "s" }) } else { "You're Viewing Older Messages".to_string() };
+                let tg = ui.painter().layout_no_wrap(text, semibold_font(14.0), th().strong);
+                let w = tg.size().x + 24.0 + 150.0;
+                let bar = Rect::from_center_size(egui::pos2(out.inner_rect.center().x, out.inner_rect.bottom() - 30.0), Vec2::new(w, 44.0));
+                ui.painter().rect(bar, 10.0, th().card.to_opaque().lerp_to_gamma(Color32::BLACK, 0.15), Stroke::new(1.0_f32, th().border.to_opaque()), egui::StrokeKind::Inside);
+                ui.painter().galley(bar.left_center() + Vec2::new(14.0, -tg.size().y / 2.0), tg, th().strong);
+                let br = Rect::from_min_max(egui::pos2(bar.right() - 140.0, bar.top() + 6.0), bar.right_bottom() - Vec2::new(6.0, 6.0));
+                if ui.put(br, egui::Button::new(semibold("Jump to Present", 14.0).color(Color32::WHITE)).fill(th().accent).corner_radius(6.0)).clicked() {
                     self.scroll_bottom = true;
+                    ctx.data_mut(|d| d.insert_temp::<Win>(win_key, (80, None, None)));
                 }
             }
 
@@ -2321,15 +2420,18 @@ impl App {
                     // category rail
                     let (side, _) = ui.allocate_exact_size(Vec2::new(SIDE, body_h), Sense::hover());
                     ui.painter().rect_filled(side, egui::CornerRadius::ZERO, th().panel.to_opaque());
-                    let mut y = side.top() + 8.0;
+                    let mut y = side.top() + 6.0;
                     let mut targets: Vec<(usize, &str, Rect)> = Vec::new();
+                    let n_icons = emoji::CATEGORIES.len() + usize::from(!recent.is_empty() && query.is_empty());
+                    let step = ((body_h - 12.0) / n_icons as f32).min(36.0);
+                    let cell = (step - 4.0).max(22.0);
                     if !recent.is_empty() && query.is_empty() {
-                        targets.push((usize::MAX, "\u{1f552}", Rect::from_center_size(egui::pos2(side.center().x, y + 16.0), Vec2::splat(32.0))));
-                        y += 36.0;
+                        targets.push((usize::MAX, "\u{1f552}", Rect::from_center_size(egui::pos2(side.center().x, y + step / 2.0), Vec2::splat(cell))));
+                        y += step;
                     }
                     for (i, (ic_e, _)) in emoji::CATEGORIES.iter().enumerate() {
-                        targets.push((i, ic_e, Rect::from_center_size(egui::pos2(side.center().x, y + 16.0), Vec2::splat(32.0))));
-                        y += 36.0;
+                        targets.push((i, ic_e, Rect::from_center_size(egui::pos2(side.center().x, y + step / 2.0), Vec2::splat(cell))));
+                        y += step;
                     }
                     let sel_cat: usize = ctx.data(|d| d.get_temp(scroll_id.with("cat"))).unwrap_or(usize::MAX);
                     for (cat, ic_e, r) in &targets {
@@ -2339,7 +2441,7 @@ impl App {
                             ui.painter().rect_filled(*r, 6.0, if sel { th().active.to_opaque() } else { th().hover.to_opaque() });
                         }
                         let tint = if sel || resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
-                        emoji::paint_tinted(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), ic_e, tint);
+                        emoji::paint_tinted(ui, Rect::from_center_size(r.center(), Vec2::splat((r.width() - 10.0).clamp(16.0, 22.0))), ic_e, tint);
                         if resp.clicked() {
                             self.emoji_query.clear();
                             // scroll to that section's header
@@ -2359,7 +2461,8 @@ impl App {
                     if let Some(off) = jump {
                         sa = sa.vertical_scroll_offset(off);
                     }
-                    let out = sa.show_rows(ui, CELL, rows.len(), |ui, range| {
+                    let out = sa.max_width(CELL * COLS as f32 + 10.0).show_rows(ui, CELL, rows.len(), |ui, range| {
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         for row in &rows[range] {
                             match row {
@@ -2386,6 +2489,7 @@ impl App {
                                 }
                             }
                         }
+                        });
                     });
                     // sticky header: the section at the top of the view
                     if query.is_empty() {
@@ -2958,26 +3062,26 @@ impl App {
                                     self.popped.insert(*id);
                                     if self.fullscreen {
                                         self.fullscreen = false;
-                                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                                        super::win_fullscreen(false);
                                     }
                                 }
                             }
                             let (g, tip) = if self.fullscreen { (ic::MINIMIZE, "Exit fullscreen (Esc)") } else { (ic::MAXIMIZE, "Fullscreen") };
                             if icon_btn(ui, g, th().text, tip).clicked() {
                                 self.fullscreen = !self.fullscreen;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                                super::win_fullscreen(self.fullscreen);
                                 self.focused = Some(*id);
                             }
                             if user.stream.as_ref().map(|s| s.has_audio).unwrap_or(false) || true {
                                 let v = self.s.stream_volumes.entry(user.name.clone()).or_insert(1.0);
-                                ui.add(egui::Slider::new(v, 0.0..=4.0).show_value(false)).on_hover_text(format!("Stream volume {:.0}%", *v * 100.0));
+                                ui.add(egui::Slider::new(v, 0.0..=8.0).show_value(false)).on_hover_text(format!("Stream volume {:.0}%", *v * 100.0));
                                 ui.label(icon(if *v <= 0.001 { ic::VOLUME_X } else { ic::VOLUME }, 15.0).color(th().text));
                             }
                         });
                     }
                     if resp.double_clicked() {
                         self.fullscreen = !self.fullscreen;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                        super::win_fullscreen(self.fullscreen);
                         self.focused = Some(*id);
                     } else if resp.clicked() && !self.fullscreen {
                         self.focused = if self.focused.is_some() { None } else { Some(*id) };
@@ -3014,7 +3118,11 @@ impl App {
                     let mut by = rad + 28.0;
                     if user.stream.is_some() && !watched.contains(id) {
                         let br = Rect::from_center_size(r.center() + Vec2::new(0.0, by), Vec2::new(150.0, 32.0));
-                        if ui.put(br, egui::Button::new(semibold("Watch Stream", 13.5).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0)).clicked() {
+                        let label = if in_room { "Watch Stream" } else { "Join to Watch" };
+                        if ui.put(br, egui::Button::new(semibold(label, 13.5).color(Color32::WHITE)).fill(th().accent).corner_radius(8.0)).clicked() {
+                            if !in_room {
+                                acts.push(Act::JoinVoice(Some(cid)));
+                            }
                             acts.push(Act::Watch(*id, true));
                         }
                         by += 40.0;
@@ -3051,9 +3159,20 @@ impl App {
                     if ui.add_enabled_ui(enabled, |ui| round(ui, if streaming { ic::SCREEN_SHARE_OFF } else { ic::SCREEN_SHARE }, if streaming { GREEN } else { th().active }, if streaming { "Stop streaming" } else { "Share your screen" })).inner.on_disabled_hover_text("Screen share needs ffmpeg — restart diskurt from its shortcut and it downloads it").clicked() {
                         acts.push(Act::Stream);
                     }
-                    if round(ui, if camming { ic::VIDEO } else { ic::VIDEO_OFF }, if camming { GREEN } else { th().active }, if camming { "Turn camera off" } else { "Turn camera on" }).clicked() {
+                    let cam_off = self.s.camera_disabled && !camming;
+                    let cr = round(ui, if camming { ic::VIDEO } else { ic::VIDEO_OFF }, if camming { GREEN } else if cam_off { RED.gamma_multiply(0.6) } else { th().active }, if camming { "Turn camera off" } else if cam_off { "Camera disabled · right-click to enable" } else { "Turn camera on" });
+                    if cr.clicked() {
                         acts.push(Act::Camera);
                     }
+                    cr.context_menu(|ui| {
+                        if menu_item(ui, ic::VIDEO_OFF, if self.s.camera_disabled { "Enable Camera" } else { "Disable Camera" }, th().text) {
+                            self.s.camera_disabled = !self.s.camera_disabled;
+                            if self.s.camera_disabled && camming {
+                                acts.push(Act::Camera);
+                            }
+                            ui.close_menu();
+                        }
+                    });
                     if round(ui, ic::PHONE_OFF, RED, "Disconnect").clicked() {
                         acts.push(Act::JoinVoice(None));
                         if streaming {
@@ -3071,7 +3190,7 @@ impl App {
         if control_rect.is_some() {
         } else if self.fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            super::win_fullscreen(false);
         }
     }
 

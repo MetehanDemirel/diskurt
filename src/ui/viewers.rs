@@ -109,13 +109,27 @@ impl App {
                 ui.painter().rect_filled(vr2, 8.0, Color32::from_black_alpha(200));
                 let track = Rect::from_center_size(vr2.center(), Vec2::new(8.0, 96.0));
                 ui.painter().rect_filled(track, 2.0, Color32::from_white_alpha(70));
-                let vol = f32::from_bits(p.volume.load(Ordering::Relaxed)).clamp(0.0, 2.0) / 2.0;
+                let vol = chat::vol_to_pos(f32::from_bits(p.volume.load(Ordering::Relaxed)));
                 let fill = Rect::from_min_max(egui::pos2(track.left(), track.bottom() - track.height() * vol), track.max);
                 ui.painter().rect_filled(fill, 2.0, th().accent);
                 let resp = ui.interact(vr2, egui::Id::new("inline-vol"), Sense::click_and_drag());
+                let hot = resp.hovered() || resp.dragged();
+                let kc = egui::pos2(track.center().x, fill.top());
+                ui.painter().circle_filled(kc, if hot { 8.0 } else { 7.0 }, Color32::WHITE);
                 if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-                    let v = ((track.bottom() - pp.y) / track.height()).clamp(0.0, 1.0) * 2.0;
+                    let v = chat::pos_to_vol((track.bottom() - pp.y) / track.height());
                     p.volume.store(v.to_bits(), Ordering::Relaxed);
+                }
+                // wheel over the slider nudges it
+                let wheel = ui.input(|i| i.raw_scroll_delta.y);
+                if resp.hovered() && wheel != 0.0 {
+                    let v = chat::pos_to_vol(vol + wheel.signum() * 0.04);
+                    p.volume.store(v.to_bits(), Ordering::Relaxed);
+                }
+                if hot {
+                    egui::show_tooltip_at(ui.ctx(), ui.layer_id(), egui::Id::new("vol-tip"), vr2.left_top() - Vec2::new(0.0, 26.0), |ui| {
+                        ui.label(format!("{:.0}%", vol * 100.0));
+                    });
                 }
                 if ui.input(|i| i.pointer.any_pressed()) && !ui.ctx().pointer_interact_pos().map(|q| vr2.contains(q) || Rect::from_center_size(egui::pos2(bar.right() - 60.0, cy), Vec2::splat(26.0)).contains(q)).unwrap_or(false) {
                     ctx.data_mut(|d| d.insert_temp(vol_key, false));
@@ -284,7 +298,7 @@ impl App {
         }
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.screen_rect();
-        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let fullscreen = super::is_fullscreen();
         egui::Area::new(egui::Id::new("player")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
             let bg = ui.interact(screen, egui::Id::new("player-bg"), Sense::click());
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(if fullscreen { 255 } else { 200 }));
@@ -322,7 +336,7 @@ impl App {
                 p.set_paused(!pz);
             }
             if vresp.double_clicked() || fkey {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                super::win_fullscreen(!fullscreen);
             }
             if left {
                 let t = p.position() - 5.0;
@@ -360,13 +374,15 @@ impl App {
                 }
                 ui.spacing_mut().slider_width = 140.0;
                 ui.spacing_mut().interact_size.y = 26.0;
-                let mut vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
+                let vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
                 ui.label(icon(if vol <= 0.001 { ic::VOLUME_X } else { ic::VOLUME }, 15.0).color(Color32::WHITE));
-                if ui.add(egui::Slider::new(&mut vol, 0.0..=2.0).show_value(false)).changed() {
-                    p.volume.store(vol.to_bits(), Ordering::Relaxed);
+                // the slider moves along the same perceptual curve as the inline player
+                let mut pos = chat::vol_to_pos(vol);
+                if ui.add(egui::Slider::new(&mut pos, 0.0..=1.0).show_value(false)).on_hover_text(format!("{:.0}%", pos * 100.0)).changed() {
+                    p.volume.store(chat::pos_to_vol(pos).to_bits(), Ordering::Relaxed);
                 }
                 if ui.add(egui::Button::new(icon(if fullscreen { ic::MINIMIZE } else { ic::MAXIMIZE }, 15.0).color(Color32::WHITE)).frame(false)).on_hover_text("Fullscreen (F)").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                    super::win_fullscreen(!fullscreen);
                 }
                 if ui.small_button("Open externally").clicked() {
                     if pv.source.starts_with("http") {
@@ -383,7 +399,7 @@ impl App {
         });
         if close {
             if fullscreen && !self.fullscreen {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                super::win_fullscreen(false);
             }
             self.player = None;
         }

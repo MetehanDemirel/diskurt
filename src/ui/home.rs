@@ -95,7 +95,7 @@ impl App {
             let icon_of = |ui: &egui::Ui, ir: Rect, hot: bool, name: &str, b64: Option<&str>, fill: Color32| {
                 let rad = round(hot);
                 match b64.and_then(|b| server_icon(ui.ctx(), b)) {
-                    Some(t) => session_ui::paint_tex(ui.painter(), ir, t.id(), egui::CornerRadius::same(rad)),
+                    Some(t) => session_ui::paint_cover(ui.painter(), ir, &t, egui::CornerRadius::same(rad)),
                     None => {
                         let initials: String = name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
                         ui.painter().rect_filled(ir, rad, fill);
@@ -371,7 +371,7 @@ impl App {
                 ui.painter().rect_filled(banner, 0.0, user_color(info.id, info.color).gamma_multiply(0.75));
                 if let Some(b) = c.profile.banner.as_deref() {
                     if let Some(t) = session_ui::banner_texture(ctx, b) {
-                        session_ui::paint_tex(ui.painter(), banner, t.id(), egui::CornerRadius::ZERO);
+                        session_ui::paint_cover(ui.painter(), banner, &t, egui::CornerRadius::ZERO);
                     }
                 }
                 let ac = banner.left_bottom() + Vec2::new(16.0 + 46.0, 0.0);
@@ -453,12 +453,16 @@ impl App {
                 });
                 let max_w = (ui.available_width() - 90.0).min(560.0);
                 let mut prev: Option<&Dm> = None;
+                let menu_key = egui::Id::new("dm-msg-menu");
                 for m in &msgs {
                     let grouped = prev.map(|p| p.mine == m.mine && m.ts.saturating_sub(p.ts) < 420).unwrap_or(false);
                     prev = Some(m);
                     if !grouped {
                         ui.add_space(14.0);
                     }
+                    let top = ui.cursor().top() - 2.0;
+                    let full = ui.max_rect();
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
                     ui.horizontal_top(|ui| {
                         ui.add_space(16.0);
                         let (name, id, color) = if m.mine { (self.s.nickname.clone(), 1u16, self.s.color) } else { (c.profile.name.clone(), info.id, info.color) };
@@ -548,6 +552,78 @@ impl App {
                             }
                         });
                     });
+                    ui.add_space(3.0);
+                    let rect = Rect::from_x_y_ranges(full.x_range(), top..=ui.cursor().top());
+                    let open_here = ctx.data(|d| d.get_temp::<(u64, egui::Pos2)>(menu_key)).map(|x| x.0) == Some(m.id);
+                    if ui.rect_contains_pointer(rect) || open_here {
+                        let base = th().bg;
+                        ui.painter().set(bg_idx, egui::Shape::rect_filled(rect, 0.0, base.lerp_to_gamma(if th().dark { Color32::BLACK } else { Color32::from_gray(120) }, 0.07)));
+                    }
+                    if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(rect) {
+                        if let Some(p) = ctx.pointer_interact_pos() {
+                            ctx.data_mut(|d| d.insert_temp(menu_key, (m.id, p)));
+                        }
+                    }
+                }
+                // right-click menu for a message
+                if let Some((mid, pos)) = ctx.data(|d| d.get_temp::<(u64, egui::Pos2)>(menu_key)) {
+                    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                    if let Some(m) = msgs.iter().find(|x| x.id == mid) {
+                        let area = egui::Area::new(egui::Id::new("dm-menu-area")).fixed_pos(pos).constrain(true).order(egui::Order::Foreground).show(ctx, |ui| {
+                            menu_frame(ui, |ui| {
+                                ui.set_width(204.0);
+                                if !m.text.is_empty() && menu_item(ui, ic::COPY, "Copy Text", th().text) {
+                                    ctx.copy_text(m.text.clone());
+                                    close = true;
+                                }
+                                for url in crate::preview::links(&m.text).into_iter().take(1) {
+                                    if menu_item(ui, ic::EXTERNAL, "Copy Link", th().text) {
+                                        ctx.copy_text(url);
+                                        close = true;
+                                    }
+                                }
+                                if let Some(f) = &m.file {
+                                    if crate::files::kind(&f.name) == "image" && menu_item(ui, ic::IMAGE, "Copy Image", th().text) {
+                                        crate::clipboard::copy_image(&f.path);
+                                        close = true;
+                                    }
+                                    if menu_item(ui, ic::DOWNLOAD, "Save As…", th().text) {
+                                        if let Some(dst) = rfd::FileDialog::new().set_file_name(&f.name).save_file() {
+                                            let _ = std::fs::copy(&f.path, dst);
+                                        }
+                                        close = true;
+                                    }
+                                    if menu_item(ui, ic::EXTERNAL, "Open", th().text) {
+                                        media::open_with_default(&f.path);
+                                        close = true;
+                                    }
+                                    if menu_item(ui, ic::FOLDER, "Show in Folder", th().text) {
+                                        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", f.path.display())).spawn();
+                                        close = true;
+                                    }
+                                }
+                                if m.mine && m.state == 2 && menu_item(ui, ic::SEND, "Retry Sending", th().text) {
+                                    retry = Some(m.id);
+                                    close = true;
+                                }
+                                if !m.mine && menu_item(ui, ic::REPLY, "Quote", th().text) {
+                                    let q: String = m.text.lines().map(|l| format!("> {l}\n")).collect();
+                                    self.dm_input = format!("{q}{}", self.dm_input);
+                                    self.focus_composer = true;
+                                    close = true;
+                                }
+                            });
+                        });
+                        let out = ctx.input(|i| i.pointer.any_pressed() && !i.pointer.secondary_clicked()) && !ctx.pointer_interact_pos().map(|p| area.response.rect.contains(p)).unwrap_or(false);
+                        if out {
+                            close = true;
+                        }
+                    } else {
+                        close = true;
+                    }
+                    if close {
+                        ctx.data_mut(|d| d.remove::<(u64, egui::Pos2)>(menu_key));
+                    }
                 }
                 ui.add_space(14.0);
             });

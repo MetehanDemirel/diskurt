@@ -604,6 +604,15 @@ impl Client {
         self.watching.lock().contains_key(&user)
     }
 
+    /// Every stream (screen or camera id) I'm watching or about to.
+    pub fn watched_ids(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self.watching.lock().keys().copied().collect();
+        v.extend(self.pending_watch.lock().keys().copied());
+        v.sort();
+        v.dedup();
+        v
+    }
+
     /// Called every UI frame: keeps watched streams alive without the user having to rejoin.
     pub fn tick(&mut self) {
         let streams: HashMap<u16, bool> = self.session.lock().users.values().flat_map(|u| [(u.id, u.stream.is_some()), (u.id | CAM_BIT, u.camera.is_some())]).collect();
@@ -785,6 +794,11 @@ impl Client {
         self.stop_stream();
         let (ctrl_tx, video_tx) = (self.ctrl_tx.clone(), self.video_tx.clone());
         let (codec, fps, kbps, has_audio) = (crate::video::codec_name(&s.encoder).to_string(), s.fps, s.bitrate_kbps, s.share_audio);
+        let mut fixed = s.clone();
+        if fixed.capture == "camera" {
+            fixed.capture = "ddagrab".into();
+        }
+        let s = &fixed;
         let alive = Arc::new(AtomicBool::new(true));
         self.stream_alive = alive.clone();
         let ctrl_exit = self.ctrl_tx.clone();

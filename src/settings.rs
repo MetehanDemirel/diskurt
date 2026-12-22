@@ -137,6 +137,10 @@ pub struct Settings {
     /// stop decoding your own stream preview while diskurt isn't focused
     pub pause_own_preview: bool,
     pub camera: String,
+    /// flip the webcam picture horizontally (like a mirror) for everyone
+    pub camera_mirror: bool,
+    /// camera switched off like a muted mic: nothing can turn it on until it's enabled again
+    pub camera_disabled: bool,
     pub pip_size: f32,
     pub avatar: Option<String>,
     pub banner: Option<String>,
@@ -169,7 +173,7 @@ pub struct ThemeTokens {
 }
 
 /// Bumped when a migration in `Settings::load` should run once on existing installs.
-pub const SETTINGS_REV: u32 = 1;
+pub const SETTINGS_REV: u32 = 2;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -279,6 +283,8 @@ impl Default for Settings {
             link_previews: true,
             pause_own_preview: true,
             camera: String::new(),
+            camera_mirror: false,
+            camera_disabled: false,
             pip_size: 400.0,
             avatar: None,
             banner: None,
@@ -338,6 +344,10 @@ impl Settings {
             // 2.3: Classic Dark became everyone's theme, Discord-style timestamps
             s.theme = "discord".into();
             s.relative_time = false;
+        }
+        if s.settings_rev < 2 && s.capture == "camera" {
+            // 2.3.1: the camera left the Go Live picker; screen share is always a screen again
+            s.capture = "ddagrab".into();
         }
         s.settings_rev = SETTINGS_REV;
         if s.uid.is_empty() {

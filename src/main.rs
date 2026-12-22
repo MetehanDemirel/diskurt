@@ -8,6 +8,7 @@ mod files;
 mod firewall;
 mod folder;
 mod gifs;
+mod hotkeys;
 mod icon;
 mod loopback;
 mod net;

@@ -56,6 +56,11 @@ pub fn update(voice: Voice, audio: Option<Arc<Shared>>) {
     }
 }
 
+/// The current audio engine (for the global mute / deafen shortcuts).
+pub fn audio() -> Option<Arc<Shared>> {
+    state().audio.lock().clone()
+}
+
 /// Number of fill steps between silent and loud.
 const STEPS: u8 = 4;
 

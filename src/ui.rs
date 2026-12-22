@@ -392,7 +392,11 @@ pub fn menu_item(ui: &mut egui::Ui, glyph: &str, label: &str, color: Color32) ->
         ui.painter().rect_filled(r, 4.0, if danger { RED } else { th().accent });
     }
     let fg = if hov { Color32::WHITE } else { color };
-    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::new(14.0, FontFamily::Name("semibold".into())), fg);
+    // one line; long names (audio devices…) end in "…" instead of spilling out of the menu
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::new(14.0, FontFamily::Name("semibold".into())), fg);
+    job.wrap = egui::text::TextWrapping { max_width: (w - 16.0 - if glyph.is_empty() { 0.0 } else { 26.0 }).max(20.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let gal = ui.painter().layout_job(job);
+    ui.painter().galley(r.left_center() + Vec2::new(8.0, -gal.size().y / 2.0), gal, fg);
     if !glyph.is_empty() {
         ui.painter().text(r.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, glyph, icon_font(16.0), fg);
     }
@@ -559,10 +563,70 @@ const BINDINGS: [(Binding, &str, &str); 7] = [
 /// Tray events are handled off the UI thread so they work while the window is hidden.
 static QUIT: AtomicBool = AtomicBool::new(false);
 
+/// The main window: titled "diskurt" and owned by this process (another copy may be running).
 fn main_hwnd() -> windows_sys::Win32::Foundation::HWND {
-    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
-    let title: Vec<u16> = "diskurt".encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) }
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId};
+    unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid == GetCurrentProcessId() {
+            let mut buf = [0u16; 16];
+            let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+            if String::from_utf16_lossy(&buf[..n.max(0) as usize]) == "diskurt" {
+                *(out as *mut HWND) = h;
+                return 0;
+            }
+        }
+        1
+    }
+    let mut h: HWND = std::ptr::null_mut();
+    unsafe { EnumWindows(Some(each), &mut h as *mut HWND as LPARAM) };
+    h
+}
+
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static FS_SAVED: parking_lot::Mutex<Option<(i32, i32, i32, i32)>> = parking_lot::Mutex::new(None);
+
+/// Whether the main window covers its whole monitor.
+pub fn is_fullscreen() -> bool {
+    FULLSCREEN.load(Ordering::Relaxed)
+}
+
+/// Fullscreen for the main window, done by hand: winit's fullscreen on our styled borderless
+/// window makes Windows draw a classic caption bar across the top. Covers the window's monitor
+/// (taskbar included) and puts it back exactly where it was.
+pub fn win_fullscreen(on: bool) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetForegroundWindow, SetWindowPos, HWND_TOP, SWP_FRAMECHANGED, SWP_NOOWNERZORDER};
+    if FULLSCREEN.load(Ordering::Relaxed) == on {
+        return;
+    }
+    let h = main_hwnd();
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        if on {
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            *FS_SAVED.lock() = Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
+            let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(mon, &mut mi) == 0 {
+                return;
+            }
+            let m = mi.rcMonitor;
+            SetWindowPos(h, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+            SetForegroundWindow(h);
+        } else if let Some((x, y, w, hh)) = FS_SAVED.lock().take() {
+            SetWindowPos(h, HWND_TOP, x, y, w, hh, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        }
+    }
+    FULLSCREEN.store(on, Ordering::Relaxed);
 }
 
 /// Bring the main window back with plain Win32 calls: while it's hidden egui doesn't run,
@@ -684,7 +748,6 @@ pub struct App {
     /// (channel, first unread message id) for the "new messages" line
     new_line: Option<(u32, u64)>,
     control_last: (Instant, Option<(f32, f32)>, egui::Modifiers),
-    hotkey_down: [bool; 4],
     cropper: Option<dialogs::Cropper>,
     server_edit_req: bool,
     /// message being forwarded: (text, local file)
@@ -699,6 +762,10 @@ pub struct App {
     msg_menu: Option<(u64, egui::Pos2)>,
     /// background picture texture, by path
     bg_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// my voice channel last frame, to notice leaving / switching rooms
+    last_voice: Option<u32>,
+    /// when I started watching each stream (room changes need a moment to arrive)
+    watch_started: HashMap<u16, Instant>,
     /// DISKURT_UI_STATE: a UI state to open on start (for screenshots / testing)
     ui_state: Option<String>,
     /// message shown as hovered because of DISKURT_UI_STATE=hover:<id>
@@ -835,8 +902,12 @@ impl App {
         emoji::init(&cc.egui_ctx);
         let icon_tex = cc.egui_ctx.load_texture("app-icon", egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::icon::icon_rgba(128)), egui::TextureOptions::LINEAR);
         cc.egui_ctx.data_mut(|d| d.insert_temp(egui::Id::new("app-icon"), icon_tex));
-        // snappier wheel scrolling in long chats
-        cc.egui_ctx.options_mut(|o| o.line_scroll_speed = 110.0);
+        // snappier wheel scrolling in long chats; one pass per frame — egui's second ("discard")
+        // pass replays the same input, so a click toggled things twice (reactions, collapse…)
+        cc.egui_ctx.options_mut(|o| {
+            o.line_scroll_speed = 110.0;
+            o.max_passes = std::num::NonZeroUsize::MIN;
+        });
         let mut app = Self {
             saved: s.clone(),
             ips,
@@ -908,7 +979,6 @@ impl App {
             jump_to: None,
             new_line: None,
             control_last: (Instant::now(), None, egui::Modifiers::NONE),
-            hotkey_down: [false; 4],
             cropper: None,
             server_edit_req: false,
             forward: None,
@@ -920,6 +990,8 @@ impl App {
             seen_count: 0,
             msg_menu: None,
             bg_tex: None,
+            last_voice: None,
+            watch_started: HashMap::new(),
             ui_state: std::env::var("DISKURT_UI_STATE").ok().filter(|v| !v.is_empty()),
             ui_state_hover: None,
             s,
@@ -1663,6 +1735,38 @@ impl App {
             }
             ui.label(RichText::new("HEVC gives the best picture per Mbps — ideal for Radmin. Changes apply next time you go live.").small().color(th().faint));
         });
+        card(ui, |ui| {
+            section(ui, "CAMERA");
+            let mut enabled = !s.camera_disabled;
+            if toggle_row(ui, &mut enabled, "Camera", "Off works like mute: nothing can turn your webcam on").changed() {
+                s.camera_disabled = !enabled;
+            }
+            if enabled {
+                let cams: Vec<String> = match ui.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))) {
+                    Some(c) => c,
+                    None => {
+                        let c = video::list_cameras(s);
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new("cams"), c.clone()));
+                        c
+                    }
+                };
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Webcam").color(th().muted));
+                    let shown = if s.camera.is_empty() { cams.first().cloned().unwrap_or_else(|| "No webcam found".into()) } else { s.camera.clone() };
+                    egui::ComboBox::from_id_salt("cam-pick").width(340.0).selected_text(shown).show_ui(ui, |ui| {
+                        for c in &cams {
+                            ui.selectable_value(&mut s.camera, c.clone(), c);
+                        }
+                    });
+                    if ui.button("Refresh").clicked() {
+                        ui.data_mut(|d| d.remove::<Vec<String>>(egui::Id::new("cams")));
+                    }
+                });
+                toggle_row(ui, &mut s.camera_mirror, "Mirror", "Flip the picture horizontally, for everyone watching");
+                ui.label(RichText::new("Changes apply the next time you turn the camera on.").small().color(th().faint));
+            }
+        });
         if show_dev {
             card(ui, |ui| {
                 egui::CollapsingHeader::new(semibold("Advanced encoder options", 13.0)).default_open(false).show(ui, |ui| {
@@ -2081,15 +2185,15 @@ impl App {
     }
 
     /// Global hotkeys beyond the audio ones (those run on the audio thread).
-    fn hotkeys(&mut self) {
-        let keys = [(self.s.stream_key, 0usize), (self.s.camera_key, 1), (self.s.disconnect_key, 2), (self.s.pip_key, 3)];
-        for (vk, i) in keys {
-            let down = vk != 0 && audio::key_down(vk);
-            let was = self.hotkey_down[i];
-            self.hotkey_down[i] = down;
-            if !down || was || self.binding.is_some() {
-                continue;
-            }
+    fn hotkeys(&mut self, ctx: &egui::Context) {
+        crate::hotkeys::configure(ctx, [self.s.stream_key, self.s.camera_key, self.s.disconnect_key, self.s.pip_key], self.binding.is_some());
+        for hk in crate::hotkeys::take() {
+            let i = match hk {
+                crate::hotkeys::Hotkey::Stream => 0usize,
+                crate::hotkeys::Hotkey::Camera => 1,
+                crate::hotkeys::Hotkey::Disconnect => 2,
+                crate::hotkeys::Hotkey::Pip => 3,
+            };
             let s = self.s.clone();
             let Some(c) = self.client.as_mut() else { continue };
             match i {
@@ -2105,6 +2209,8 @@ impl App {
                 1 => {
                     if c.cam_streamer.is_some() {
                         c.stop_camera();
+                    } else if s.camera_disabled {
+                        self.toast("Camera is disabled", "Enable it in Settings → Screen Share.", YELLOW);
                     } else if let Err(e) = c.start_camera(&s) {
                         self.toast("Camera", &e.to_string(), RED);
                     }
@@ -2727,7 +2833,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         self.background_work(ctx);
-        self.hotkeys();
+        self.hotkeys(ctx);
         // zoom: settings slider and Ctrl +/-/0 both work, and the result is remembered
         if (self.s.ui_scale - self.applied_zoom).abs() > 0.001 {
             ctx.set_zoom_factor(self.s.ui_scale.clamp(0.5, 3.0));
@@ -2744,7 +2850,7 @@ impl eframe::App for App {
         }
         self.paint_background(ctx);
         self.apply_ui_state();
-        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let fullscreen = is_fullscreen();
         if self.s.custom_titlebar && !fullscreen {
             self.title_bar(ctx);
             resize_edges(ctx);
@@ -2800,6 +2906,13 @@ impl eframe::App for App {
         self.popouts(ctx);
         self.remote_overlay(ctx);
         self.draw_toasts(ctx);
+        // subtle 1 px outline around a floating (not maximized / fullscreen) window, like Windows draws
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if self.s.custom_titlebar && !maximized && !is_fullscreen() {
+            let r = ctx.screen_rect();
+            let col = if th().dark { Color32::from_white_alpha(34) } else { Color32::from_black_alpha(40) };
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("window-outline"))).rect_stroke(r, 0.0, Stroke::new(1.0_f32, col), egui::StrokeKind::Inside);
+        }
         if self.s != self.saved && self.last_save.elapsed().as_secs_f32() > 0.5 {
             self.push_live();
             let prof = (self.s.nickname.clone(), self.s.color, self.s.status.clone(), self.s.about.clone(), self.s.presence, self.s.avatar.clone(), self.s.banner.clone());

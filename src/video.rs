@@ -152,6 +152,9 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
     if s.capture == "camera" {
         // webcams deliver YUY2/MJPEG; every encoder takes yuv420p/nv12
         vf.retain(|f| !f.starts_with("format="));
+        if s.camera_mirror {
+            vf.insert(0, "hflip".into());
+        }
         vf.push(if fam == "sw" || fam == "nvenc" { "format=yuv420p".into() } else { "format=nv12".into() });
     }
     if !vf.is_empty() {

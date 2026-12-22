@@ -88,10 +88,21 @@ impl Cropper {
         };
         let crop = image::imageops::crop_imm(&self.img, x, y, w.max(1).min(self.img.width() - x), h.max(1).min(self.img.height() - y)).to_image();
         let out = image::DynamicImage::ImageRgba8(crop).resize_exact(out_w, out_h, image::imageops::FilterType::Lanczos3).to_rgb8();
-        let mut buf = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86).encode_image(&out).ok()?;
+        // stay well under what the host and peers accept, or the picture silently goes missing
+        let limit = match self.kind {
+            CropFor::Avatar => 120 * 1024,
+            CropFor::Banner => 140 * 1024,
+        };
         use base64::Engine;
-        Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
+        for q in [86u8, 78, 70, 62, 54, 46] {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q).encode_image(&out).ok()?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
+            if b64.len() <= limit || q == 46 {
+                return Some(b64);
+            }
+        }
+        None
     }
 }
 

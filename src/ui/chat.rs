@@ -395,16 +395,19 @@ pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, w: f32) -> e
 
 /// Thin seek bar you can click or drag; returns a new position (0..1) when changed.
 pub fn seek_bar(ui: &mut egui::Ui, r: Rect, frac: f32, id: egui::Id) -> Option<f32> {
-    let resp = ui.interact(r.expand2(Vec2::new(0.0, 10.0)), id, Sense::click_and_drag());
+    let resp = ui.interact(r.expand2(Vec2::new(6.0, 12.0)), id, Sense::click_and_drag());
     let hot = resp.hovered() || resp.dragged();
-    let h = if hot { 9.0 } else { 7.0 };
+    let h = if hot { 8.0 } else { 6.0 };
     let bar = Rect::from_center_size(r.center(), Vec2::new(r.width(), h));
     ui.painter().rect_filled(bar, h / 2.0, Color32::from_white_alpha(70));
     let mut f = bar;
     f.set_width(bar.width() * frac.clamp(0.0, 1.0));
     ui.painter().rect_filled(f, h / 2.0, th().accent);
+    // the knob is always there (bigger while you hover / drag it)
+    let kc = egui::pos2(f.right(), bar.center().y);
+    ui.painter().circle_filled(kc, if hot { 8.0 } else { 6.0 }, Color32::WHITE);
+    ui.painter().circle_stroke(kc, if hot { 8.0 } else { 6.0 }, Stroke::new(1.0_f32, Color32::from_black_alpha(60)));
     if hot {
-        ui.painter().circle_filled(egui::pos2(f.right(), bar.center().y), 6.0, Color32::WHITE);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.dragged() || resp.clicked() {
@@ -412,6 +415,17 @@ pub fn seek_bar(ui: &mut egui::Ui, r: Rect, frac: f32, id: egui::Id) -> Option<f
     } else {
         None
     }
+}
+
+/// Player volume (linear gain 0..2) ↔ slider position (0..1). Cubic, like most players: the
+/// bottom of the bar is really quiet, 0 is silent, the middle is a comfortable level.
+pub fn vol_to_pos(g: f32) -> f32 {
+    (g.clamp(0.0, 2.0) / 2.0).cbrt()
+}
+
+pub fn pos_to_vol(p: f32) -> f32 {
+    let p = p.clamp(0.0, 1.0);
+    if p < 0.005 { 0.0 } else { 2.0 * p * p * p }
 }
 
 /// Preview of a text/code file in chat: highlighted, collapsed to a few lines, expandable.
