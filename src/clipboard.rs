@@ -91,3 +91,45 @@ fn dib_to_png(dib: &[u8]) -> Option<PathBuf> {
     img.save_with_format(&path, image::ImageFormat::Png).ok()?;
     Some(path)
 }
+
+/// Put an image on the clipboard (as a DIB), so Ctrl+V pastes the picture itself.
+pub fn copy_image(path: &std::path::Path) -> bool {
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
+    let Ok(img) = image::open(path) else { return false };
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut dib = Vec::with_capacity(40 + (w * h * 4) as usize);
+    dib.extend_from_slice(&40u32.to_le_bytes());
+    dib.extend_from_slice(&(w as i32).to_le_bytes());
+    dib.extend_from_slice(&(h as i32).to_le_bytes()); // bottom-up
+    dib.extend_from_slice(&1u16.to_le_bytes());
+    dib.extend_from_slice(&32u16.to_le_bytes());
+    dib.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+    dib.extend_from_slice(&(w * h * 4).to_le_bytes());
+    dib.extend_from_slice(&[0u8; 16]);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let p = img.get_pixel(x, y).0;
+            dib.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+        }
+    }
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, dib.len());
+        let mut ok = false;
+        if !hmem.is_null() {
+            let p = GlobalLock(hmem) as *mut u8;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(dib.as_ptr(), p, dib.len());
+                GlobalUnlock(hmem);
+                ok = !SetClipboardData(CF_DIB, hmem).is_null();
+            }
+        }
+        CloseClipboard();
+        ok
+    }
+}

@@ -79,9 +79,11 @@ fn main() -> eframe::Result<()> {
             let _ = std::fs::copy(&staged, &launcher).map(|_| std::fs::remove_file(&staged));
         }
     }
-    if !single_instance() {
+    if std::env::var_os("DISKURT_DATA_DIR").is_none() && !single_instance() {
         return Ok(());
     }
+    // very first start: open maximized instead of wherever Windows drops a new window
+    let first_run = !settings::data_dir().join("settings.json").exists();
     let s = settings::Settings::load();
     let start_hidden = std::env::args().any(|a| a == "--tray");
     unsafe {
@@ -101,7 +103,8 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([900.0, 540.0])
             .with_visible(!start_hidden)
             .with_decorations(!s.custom_titlebar)
-            .with_resizable(true),
+            .with_resizable(true)
+            .with_maximized(first_run),
         vsync: true,
         hardware_acceleration: eframe::HardwareAcceleration::Required,
         ..Default::default()

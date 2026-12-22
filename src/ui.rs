@@ -139,6 +139,22 @@ pub mod ic {
     pub const SCREEN_SHARE: &str = "\u{e152}";
     pub const SCREEN_SHARE_OFF: &str = "\u{e153}";
     pub const WIFI: &str = "\u{e1ad}";
+    pub const CAMERA: &str = "\u{e068}";
+    pub const VIDEO: &str = "\u{e1a4}";
+    pub const VIDEO_OFF: &str = "\u{e1a5}";
+    pub const SEARCH: &str = "\u{e154}";
+    pub const MORE: &str = "\u{e0ba}";
+    pub const PLAY: &str = "\u{e13f}";
+    pub const PAUSE: &str = "\u{e131}";
+    pub const EXPAND: &str = "\u{e116}";
+    pub const SHRINK: &str = "\u{e11e}";
+    pub const PIN: &str = "\u{e258}";
+    pub const FORWARD: &str = "\u{e228}";
+    pub const IMAGE: &str = "\u{e0f9}";
+    pub const FOLDER: &str = "\u{e0dc}";
+    pub const FILE_TEXT: &str = "\u{e0d0}";
+    pub const EXTERNAL: &str = "\u{e0bd}";
+    pub const SMILE_PLUS: &str = "\u{e300}";
 }
 
 pub fn icon(s: &str, size: f32) -> RichText {
@@ -282,7 +298,21 @@ enum Binding {
     Ptt,
     Mute,
     Deafen,
+    Stream,
+    Camera,
+    Disconnect,
+    Pip,
 }
+
+const BINDINGS: [(Binding, &str, &str); 7] = [
+    (Binding::Ptt, "Push to talk", "Hold to talk (Input Mode: Push to Talk)"),
+    (Binding::Mute, "Toggle mute", "Mute / unmute your mic"),
+    (Binding::Deafen, "Toggle deafen", "Stop hearing everyone (and mute)"),
+    (Binding::Stream, "Start / stop screen share", "Go live with your last screen settings"),
+    (Binding::Camera, "Camera on / off", "Turn your webcam stream on or off"),
+    (Binding::Disconnect, "Leave voice", "Disconnect from the voice channel"),
+    (Binding::Pip, "Pop out stream", "Pop the stream you're watching out on top of other apps"),
+];
 
 /// Tray events are handled off the UI thread so they work while the window is hidden.
 static QUIT: AtomicBool = AtomicBool::new(false);
@@ -413,6 +443,8 @@ pub struct App {
     /// (channel, first unread message id) for the "new messages" line
     new_line: Option<(u32, u64)>,
     control_last: (Instant, Option<(f32, f32)>, egui::Modifiers),
+    hotkey_down: [bool; 4],
+    cropper: Option<dialogs::Cropper>,
     server_edit_req: bool,
     /// message being forwarded: (text, local file)
     forward: Option<(String, Option<std::path::PathBuf>)>,
@@ -424,6 +456,7 @@ pub struct App {
     chat_at_bottom: bool,
     scroll_bottom: bool,
     seen_count: usize,
+    msg_menu: Option<(u64, egui::Pos2)>,
 }
 
 fn list_ips() -> Vec<(String, Ipv4Addr)> {
@@ -630,6 +663,8 @@ impl App {
             jump_to: None,
             new_line: None,
             control_last: (Instant::now(), None, egui::Modifiers::NONE),
+            hotkey_down: [false; 4],
+            cropper: None,
             server_edit_req: false,
             forward: None,
             pending: Vec::new(),
@@ -639,6 +674,7 @@ impl App {
             chat_at_bottom: true,
             scroll_bottom: false,
             seen_count: 0,
+            msg_menu: None,
             s,
         };
         if app.s.auto_host {
@@ -1107,17 +1143,13 @@ impl App {
                 section(ui, "PICTURE & BANNER");
                 ui.horizontal(|ui| {
                     if ui.button("Change picture").clicked() {
-                        if let Some(a) = dialogs::pick_image(256, 256, false) {
-                            self.s.avatar = Some(a);
-                        }
+                        self.cropper = dialogs::Cropper::open(ui.ctx(), dialogs::CropFor::Avatar);
                     }
                     if self.s.avatar.is_some() && ui.small_button("Remove").clicked() {
                         self.s.avatar = None;
                     }
                     if ui.button("Change banner").clicked() {
-                        if let Some(b) = dialogs::pick_image(720, 240, true) {
-                            self.s.banner = Some(b);
-                        }
+                        self.cropper = dialogs::Cropper::open(ui.ctx(), dialogs::CropFor::Banner);
                     }
                     if self.s.banner.is_some() && ui.small_button("Remove").clicked() {
                         self.s.banner = None;
@@ -1181,12 +1213,11 @@ impl App {
         let show_dev = self.s.show_dev;
         let s = &mut self.s;
         card(ui, |ui| {
-            ui.columns(2, |cols| {
-                section(&mut cols[0], "INPUT DEVICE");
-                restart |= dev_combo(&mut cols[0], "in", &mut s.input_device, &self.in_devs);
-                section(&mut cols[1], "OUTPUT DEVICE");
-                restart |= dev_combo(&mut cols[1], "out", &mut s.output_device, &self.out_devs);
-            });
+            section(ui, "INPUT DEVICE");
+            restart |= dev_combo(ui, "in", &mut s.input_device, &self.in_devs);
+            ui.add_space(6.0);
+            section(ui, "OUTPUT DEVICE");
+            restart |= dev_combo(ui, "out", &mut s.output_device, &self.out_devs);
             ui.add_space(8.0);
             ui.columns(2, |cols| {
                 section(&mut cols[0], "INPUT VOLUME");
@@ -1577,29 +1608,82 @@ impl App {
         });
     }
 
+    fn bind_slot(&mut self, b: Binding) -> &mut u32 {
+        match b {
+            Binding::Ptt => &mut self.s.ptt_key,
+            Binding::Mute => &mut self.s.mute_key,
+            Binding::Deafen => &mut self.s.deafen_key,
+            Binding::Stream => &mut self.s.stream_key,
+            Binding::Camera => &mut self.s.camera_key,
+            Binding::Disconnect => &mut self.s.disconnect_key,
+            Binding::Pip => &mut self.s.pip_key,
+        }
+    }
+
+    /// Global hotkeys beyond the audio ones (those run on the audio thread).
+    fn hotkeys(&mut self) {
+        let keys = [(self.s.stream_key, 0usize), (self.s.camera_key, 1), (self.s.disconnect_key, 2), (self.s.pip_key, 3)];
+        for (vk, i) in keys {
+            let down = vk != 0 && audio::key_down(vk);
+            let was = self.hotkey_down[i];
+            self.hotkey_down[i] = down;
+            if !down || was || self.binding.is_some() {
+                continue;
+            }
+            let s = self.s.clone();
+            let Some(c) = self.client.as_mut() else { continue };
+            match i {
+                0 => {
+                    if c.streamer.is_some() {
+                        c.stop_stream();
+                    } else if c.session.lock().me().and_then(|u| u.voice).is_some() {
+                        if let Err(e) = c.start_stream(&s) {
+                            self.toast("Screen share failed", &e.to_string(), RED);
+                        }
+                    }
+                }
+                1 => {
+                    if c.cam_streamer.is_some() {
+                        c.stop_camera();
+                    } else if let Err(e) = c.start_camera(&s) {
+                        self.toast("Camera", &e.to_string(), RED);
+                    }
+                }
+                2 => {
+                    c.stop_stream();
+                    c.stop_camera();
+                    c.join_voice(None);
+                }
+                _ => {
+                    let me = c.my_id();
+                    let watched: Vec<u16> = self.textures.keys().copied().filter(|k| *k & !crate::proto::CAM_BIT != me && c.is_watching(*k)).collect();
+                    if let Some(id) = watched.into_iter().find(|k| !self.popped.contains(k)) {
+                        self.popped.insert(id);
+                    }
+                }
+            }
+        }
+    }
+
     fn tab_keybinds(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
             ui.label(RichText::new("These work everywhere, even in-game. Click a box, then press the key or mouse button you want.").color(th().muted));
             ui.add_space(8.0);
-            egui::Grid::new("keys").num_columns(3).spacing([20.0, 12.0]).show(ui, |ui| {
-                for (b, label) in [(Binding::Ptt, "Push to talk"), (Binding::Mute, "Toggle mute"), (Binding::Deafen, "Toggle deafen")] {
-                    let cur = match b {
-                        Binding::Ptt => self.s.ptt_key,
-                        Binding::Mute => self.s.mute_key,
-                        Binding::Deafen => self.s.deafen_key,
-                    };
-                    ui.label(label);
+            egui::Grid::new("keys").num_columns(3).min_col_width(300.0).spacing([20.0, 14.0]).show(ui, |ui| {
+                for (b, label, desc) in BINDINGS {
+                    let cur = *self.bind_slot(b);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(semibold(label, 14.0).color(th().text));
+                        ui.label(RichText::new(desc).size(11.5).color(th().faint));
+                    });
                     let waiting = self.binding == Some(b);
                     let txt = if waiting { "press a key…  (Esc cancels)".to_string() } else { vk_name(cur) };
                     if ui.add(egui::Button::new(semibold(txt, 14.0)).fill(if waiting { th().accent } else { th().active }).min_size(Vec2::new(200.0, 30.0))).clicked() {
                         self.binding = Some(b);
                     }
                     if b != Binding::Ptt && cur != 0 && ui.small_button("clear").clicked() {
-                        match b {
-                            Binding::Mute => self.s.mute_key = 0,
-                            Binding::Deafen => self.s.deafen_key = 0,
-                            Binding::Ptt => {}
-                        }
+                        *self.bind_slot(b) = 0;
                     }
                     ui.end_row();
                 }
@@ -1608,6 +1692,34 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Push to talk is only used when Input Mode is \"Push to Talk\" (Voice & Audio).").small().color(th().faint));
             }
+        });
+        card(ui, |ui| {
+            section(ui, "IN-APP SHORTCUTS");
+            egui::Grid::new("shortcuts").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
+                for (k, what) in [
+                    ("Enter", "Send message"),
+                    ("Shift + Enter", "New line"),
+                    ("↑ (empty box)", "Edit your last message"),
+                    ("Esc", "Cancel reply / edit, close viewers and menus"),
+                    ("Ctrl + V", "Paste text, screenshots or copied files"),
+                    ("Ctrl + F", "Search this channel"),
+                    ("Alt + ↑ / ↓", "Previous / next channel"),
+                    ("Ctrl + Shift + M", "Toggle mute"),
+                    ("Ctrl + Shift + D", "Toggle deafen"),
+                    ("Ctrl + + / − / 0", "Zoom the app in / out / reset"),
+                    ("Space · ← → · F", "Video player: play/pause · seek 5 s · fullscreen"),
+                    ("Scroll · drag · 0 · 1", "Image viewer: zoom · pan · fit · 100%"),
+                    ("Double-click", "Stream fullscreen"),
+                    ("Esc", "Leave remote control (while controlling)"),
+                    ("Ctrl + Alt + Q", "Take your screen back from a remote controller"),
+                ] {
+                    egui::Frame::new().fill(th().active).corner_radius(5.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                        ui.label(RichText::new(k).monospace().size(12.5).color(th().strong));
+                    });
+                    ui.label(RichText::new(what).color(th().muted));
+                    ui.end_row();
+                }
+            });
         });
         if let Some(b) = self.binding {
             ui.ctx().request_repaint();
@@ -1621,11 +1733,7 @@ impl App {
                     continue; // prefer the specific L/R variants
                 }
                 if audio::key_down(vk) {
-                    match b {
-                        Binding::Ptt => self.s.ptt_key = vk,
-                        Binding::Mute => self.s.mute_key = vk,
-                        Binding::Deafen => self.s.deafen_key = vk,
-                    }
+                    *self.bind_slot(b) = vk;
                     self.binding = None;
                     break;
                 }
@@ -1840,7 +1948,8 @@ fn ip_combo(ui: &mut egui::Ui, v: &mut String, ips: &[(String, Ipv4Addr)]) {
 
 fn dev_combo(ui: &mut egui::Ui, id: &str, v: &mut String, devs: &[String]) -> bool {
     let before = v.clone();
-    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).selected_text(if v.is_empty() { "System default".to_string() } else { v.clone() }).show_ui(ui, |ui| {
+    let shown = if v.is_empty() { "System default".to_string() } else { v.clone() };
+    egui::ComboBox::from_id_salt(id).width(ui.available_width() - 8.0).truncate().selected_text(shown.clone()).show_ui(ui, |ui| {
         ui.selectable_value(v, String::new(), "System default");
         for d in devs {
             ui.selectable_value(v, d.clone(), d);
@@ -1895,7 +2004,7 @@ impl App {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         // Ctrl+V: files and screenshots (text is handled by the focused text box)
         let down = focused && audio::key_down(0x11) && audio::key_down(0x56);
-        if down && !self.paste_down && self.player.is_none() && self.viewer.is_none() {
+        if down && !self.paste_down && self.viewer.is_none() {
             match crate::clipboard::read() {
                 Some(crate::clipboard::Pasted::Files(f)) => self.pasted_files.extend(f),
                 Some(crate::clipboard::Pasted::Image(p)) => self.pasted_files.push(p),
@@ -2020,6 +2129,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         self.background_work(ctx);
+        self.hotkeys();
         // zoom: settings slider and Ctrl +/-/0 both work, and the result is remembered
         if (self.s.ui_scale - self.applied_zoom).abs() > 0.001 {
             ctx.set_zoom_factor(self.s.ui_scale.clamp(0.5, 3.0));

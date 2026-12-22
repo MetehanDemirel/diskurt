@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// JSON control message.
 pub const K_CTRL: u8 = 0;
@@ -27,6 +27,12 @@ pub const MAX_KEPT: u64 = 50 * 1024 * 1024;
 pub const FILE_CHUNK: usize = 256 * 1024;
 
 pub const FLAG_KEY: u8 = 1;
+/// c2s video flag: this frame belongs to the sender's webcam stream
+pub const FLAG_CAM: u8 = 2;
+/// Webcam stream header, c2s: `[header]` (relayed as a K_HEADER for the camera id).
+pub const K_CAM_HEADER: u8 = 6;
+/// A webcam is its own stream with id `user | CAM_BIT`, watched and relayed like a screen.
+pub const CAM_BIT: u16 = 0x8000;
 
 /// Hosting tries this many consecutive ports; joining by bare IP scans the same range.
 pub const PORT_RANGE: u16 = 10;
@@ -99,6 +105,8 @@ pub struct UserInfo {
     #[serde(default)]
     pub roles: Vec<u32>,
     /// profile picture (square PNG/JPEG, base64)
+    #[serde(default)]
+    pub camera: Option<StreamInfo>,
     #[serde(default)]
     pub avatar: Option<String>,
     /// profile banner (3:1 JPEG, base64)
@@ -276,6 +284,8 @@ pub enum C2S {
     Kick(u16),
     StreamStart(StreamInfo),
     StreamStop,
+    CamStart(StreamInfo),
+    CamStop,
     Watch { user: u16, on: bool },
     FileOffer { channel: u32, id: u64, name: String, size: u64, port: u16, #[serde(default)] folder: bool },
     Ping(u64),
@@ -328,6 +338,8 @@ pub enum S2C {
     Kicked,
     StreamStarted { id: u16, info: StreamInfo },
     StreamStopped(u16),
+    CamStarted { id: u16, info: StreamInfo },
+    CamStopped(u16),
     Pong(u64),
     ProbeResult { kbps: u32 },
     FetchDone { id: u64, ok: bool },

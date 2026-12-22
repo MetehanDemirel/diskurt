@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::proto::{Channel, Overwrite, Role, Target, C2S, PERMS, P_VIEW};
-use egui::Align2;
+use egui::{Align2, Rect};
 
 pub enum Confirm {
     Leave,
@@ -26,6 +26,72 @@ pub struct ChannelEdit {
 impl ChannelEdit {
     pub fn new(ch: &Channel) -> Self {
         ChannelEdit { id: ch.id, voice: ch.voice, name: ch.name.clone(), topic: ch.topic.clone(), overwrites: ch.overwrites.clone(), tab: 0, sel: Some(Target::Everyone) }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum CropFor {
+    Avatar,
+    Banner,
+}
+
+/// Crop & zoom editor for a profile picture or banner, with a live preview.
+pub struct Cropper {
+    pub kind: CropFor,
+    img: image::RgbaImage,
+    tex: egui::TextureHandle,
+    zoom: f32,
+    off: Vec2,
+}
+
+impl Cropper {
+    pub fn open(ctx: &egui::Context, kind: CropFor) -> Option<Cropper> {
+        let p = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()?;
+        let img = image::open(p).ok()?;
+        // keep the editor light: work on at most 1600 px
+        let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Triangle) } else { img };
+        let img = img.to_rgba8();
+        let (w, h) = img.dimensions();
+        let tex = ctx.load_texture("crop", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img), egui::TextureOptions::LINEAR);
+        Some(Cropper { kind, img, tex, zoom: 1.0, off: Vec2::ZERO })
+    }
+
+    fn frame_size(&self) -> Vec2 {
+        match self.kind {
+            CropFor::Avatar => Vec2::splat(300.0),
+            CropFor::Banner => Vec2::new(480.0, 160.0),
+        }
+    }
+
+    /// (scale, image rect relative to the frame centre), clamped so the image always covers the frame.
+    fn layout(&mut self) -> (f32, Vec2) {
+        let f = self.frame_size();
+        let (iw, ih) = (self.img.width() as f32, self.img.height() as f32);
+        let s = (f.x / iw).max(f.y / ih) * self.zoom;
+        let size = Vec2::new(iw * s, ih * s);
+        let max = (size - f) / 2.0;
+        self.off.x = self.off.x.clamp(-max.x, max.x);
+        self.off.y = self.off.y.clamp(-max.y, max.y);
+        (s, size)
+    }
+
+    /// The chosen area as a small JPEG, base64.
+    fn export(&mut self) -> Option<String> {
+        let f = self.frame_size();
+        let (s, size) = self.layout();
+        let left = (size.x - f.x) / 2.0 - self.off.x;
+        let top = (size.y - f.y) / 2.0 - self.off.y;
+        let (x, y, w, h) = ((left / s) as u32, (top / s) as u32, (f.x / s) as u32, (f.y / s) as u32);
+        let (out_w, out_h) = match self.kind {
+            CropFor::Avatar => (256, 256),
+            CropFor::Banner => (720, 240),
+        };
+        let crop = image::imageops::crop_imm(&self.img, x, y, w.max(1).min(self.img.width() - x), h.max(1).min(self.img.height() - y)).to_image();
+        let out = image::DynamicImage::ImageRgba8(crop).resize_exact(out_w, out_h, image::imageops::FilterType::Lanczos3).to_rgb8();
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 86).encode_image(&out).ok()?;
+        use base64::Engine;
+        Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
     }
 }
 
@@ -119,7 +185,83 @@ fn modal_bg(ctx: &egui::Context, id: &str) {
 }
 
 impl App {
+    fn crop_dialog(&mut self, ctx: &egui::Context) {
+        let Some(cr) = self.cropper.as_mut() else { return };
+        modal_bg(ctx, "crop");
+        let mut done = None;
+        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Window::new(if cr.kind == CropFor::Avatar { "Edit profile picture" } else { "Edit banner" }).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+            let f = cr.frame_size();
+            ui.label(RichText::new("Drag to move · scroll or use the slider to zoom").color(th().muted));
+            ui.add_space(6.0);
+            let (area, resp) = ui.allocate_exact_size(f + Vec2::splat(40.0), Sense::click_and_drag());
+            if resp.dragged() {
+                cr.off += resp.drag_delta();
+            }
+            if resp.hovered() {
+                let sc = ui.input(|i| i.raw_scroll_delta.y);
+                if sc != 0.0 {
+                    cr.zoom = (cr.zoom * (sc / 400.0).exp()).clamp(1.0, 6.0);
+                }
+            }
+            let (_, size) = cr.layout();
+            let frame = Rect::from_center_size(area.center(), f);
+            let p = ui.painter_at(area);
+            p.rect_filled(area, 8.0, th().dock);
+            p.image(cr.tex.id(), Rect::from_center_size(frame.center() + cr.off, size), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::from_white_alpha(90));
+            // the kept part, full brightness, in its real shape
+            let kept_uv = {
+                let img_r = Rect::from_center_size(frame.center() + cr.off, size);
+                Rect::from_min_max(egui::pos2((frame.left() - img_r.left()) / size.x, (frame.top() - img_r.top()) / size.y), egui::pos2((frame.right() - img_r.left()) / size.x, (frame.bottom() - img_r.top()) / size.y))
+            };
+            let radius = if cr.kind == CropFor::Avatar { egui::CornerRadius::same(150) } else { egui::CornerRadius::same(10) };
+            p.add(egui::epaint::RectShape::filled(frame, radius, Color32::WHITE).with_texture(cr.tex.id(), kept_uv));
+            p.add(egui::epaint::RectShape::stroke(frame, radius, Stroke::new(2.0_f32, Color32::WHITE), egui::StrokeKind::Outside));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Zoom");
+                ui.add(egui::Slider::new(&mut cr.zoom, 1.0..=6.0).show_value(false));
+            });
+            ui.add_space(4.0);
+            ui.label(semibold("PREVIEW", 11.0).color(th().faint));
+            ui.horizontal(|ui| {
+                for s in [64.0f32, 40.0, 24.0] {
+                    if cr.kind == CropFor::Avatar {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(s), Sense::hover());
+                        ui.painter().add(egui::epaint::RectShape::filled(r, egui::CornerRadius::same((s / 2.0) as u8), Color32::WHITE).with_texture(cr.tex.id(), kept_uv));
+                    }
+                }
+                if cr.kind == CropFor::Banner {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(300.0, 100.0), Sense::hover());
+                    ui.painter().add(egui::epaint::RectShape::filled(r, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, Color32::WHITE).with_texture(cr.tex.id(), kept_uv));
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(semibold("Apply", 14.0).color(Color32::WHITE)).fill(th().accent).min_size(Vec2::new(90.0, 32.0))).clicked() {
+                    done = cr.export();
+                    if done.is_none() {
+                        cancel = true;
+                    }
+                }
+                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(0.0, 32.0))).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if let Some(b64) = done {
+            match cr.kind {
+                CropFor::Avatar => self.s.avatar = Some(b64),
+                CropFor::Banner => self.s.banner = Some(b64),
+            }
+            self.cropper = None;
+        } else if cancel {
+            self.cropper = None;
+        }
+    }
+
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        self.crop_dialog(ctx);
         self.confirm_dialog(ctx);
         self.channel_editor(ctx);
         self.server_settings(ctx);

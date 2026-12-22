@@ -17,67 +17,299 @@ fn link_color() -> Color32 {
     if th().dark { Color32::from_rgb(0x60, 0xa5, 0xfa) } else { Color32::from_rgb(0x00, 0x5f, 0xcc) }
 }
 
-/// Message body as one selectable block of text: line breaks kept (leading spaces trimmed),
-/// wraps to the chat width, links clickable, @mentions highlighted, emoji drawn in colour over
-/// invisible glyphs so selecting and copying text + emoji works.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Style {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    code: bool,
+}
+
+/// Inline markdown: **bold**, *italic* / _italic_, ~~strike~~, `code`.
+fn inline_spans(line: &str) -> Vec<(String, Style)> {
+    let mut out: Vec<(String, Style)> = Vec::new();
+    let mut st = Style::default();
+    let mut cur = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let flush = |cur: &mut String, st: Style, out: &mut Vec<(String, Style)>| {
+        if !cur.is_empty() {
+            out.push((std::mem::take(cur), st));
+        }
+    };
+    // only treat a marker as formatting if it closes later on the line
+    let closes = |from: usize, m: &[char]| -> bool {
+        let mut j = from;
+        while j + m.len() <= chars.len() {
+            if chars[j..j + m.len()] == *m {
+                return j > from;
+            }
+            j += 1;
+        }
+        false
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '`' && (st.code || closes(i + 1, &['`'])) {
+            flush(&mut cur, st, &mut out);
+            st.code = !st.code;
+            i += 1;
+            continue;
+        }
+        if !st.code {
+            if c == '*' && i + 1 < chars.len() && chars[i + 1] == '*' && (st.bold || closes(i + 2, &['*', '*'])) {
+                flush(&mut cur, st, &mut out);
+                st.bold = !st.bold;
+                i += 2;
+                continue;
+            }
+            if c == '~' && i + 1 < chars.len() && chars[i + 1] == '~' && (st.strike || closes(i + 2, &['~', '~'])) {
+                flush(&mut cur, st, &mut out);
+                st.strike = !st.strike;
+                i += 2;
+                continue;
+            }
+            let word_edge = i == 0 || !chars[i - 1].is_alphanumeric();
+            if (c == '*' || c == '_') && (st.italic || (word_edge && closes(i + 1, &[c]))) {
+                flush(&mut cur, st, &mut out);
+                st.italic = !st.italic;
+                i += 1;
+                continue;
+            }
+        }
+        cur.push(c);
+        i += 1;
+    }
+    flush(&mut cur, st, &mut out);
+    out
+}
+
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "mut", "pub", "use", "impl", "struct", "enum", "match", "if", "else", "for", "while", "loop", "return", "const", "static", "mod", "self", "Self", "true", "false", "None", "Some", "Ok", "Err", "def", "class", "import", "from", "function", "var", "async", "await", "new", "int", "void", "public", "private", "null", "this", "in", "of", "export", "default", "type", "interface",
+];
+
+/// Very small syntax colouring: strings, comments, numbers, keywords and <tags>.
+pub fn highlight(code: &str, size: f32) -> LayoutJob {
+    let font = FontId::monospace(size);
+    let (base, kw, string, comment, num, tag) = if th().dark {
+        (Color32::from_rgb(0xdc, 0xdc, 0xdc), Color32::from_rgb(0xc5, 0x86, 0xc0), Color32::from_rgb(0xa5, 0xd6, 0x7f), Color32::from_rgb(0x7a, 0x7f, 0x8a), Color32::from_rgb(0xf7, 0x8c, 0x6c), Color32::from_rgb(0x7c, 0xb7, 0xff))
+    } else {
+        (Color32::from_rgb(0x24, 0x29, 0x2e), Color32::from_rgb(0xa6, 0x26, 0xa4), Color32::from_rgb(0x22, 0x86, 0x3a), Color32::from_rgb(0x6a, 0x73, 0x7d), Color32::from_rgb(0xb3, 0x50, 0x00), Color32::from_rgb(0x00, 0x5c, 0xc5))
+    };
+    let mut job = LayoutJob::default();
+    let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
+    for (li, line) in code.split('\n').enumerate() {
+        if li > 0 {
+            job.append("\n", 0.0, fmt(base));
+        }
+        let t = line.trim_start();
+        if t.starts_with("//") || t.starts_with('#') || t.starts_with("--") || t.starts_with("<!--") {
+            job.append(line, 0.0, fmt(comment));
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '"' || c == '\'' {
+                let mut j = i + 1;
+                while j < chars.len() && chars[j] != c {
+                    j += 1;
+                }
+                let s: String = chars[i..(j + 1).min(chars.len())].iter().collect();
+                job.append(&s, 0.0, fmt(string));
+                i = j + 1;
+            } else if c == '<' && i + 1 < chars.len() && (chars[i + 1].is_alphabetic() || chars[i + 1] == '/' || chars[i + 1] == '!') {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '/' || chars[j] == '!' || chars[j] == '-') {
+                    j += 1;
+                }
+                let s: String = chars[i..j].iter().collect();
+                job.append(&s, 0.0, fmt(tag));
+                i = j;
+            } else if c.is_ascii_digit() {
+                let mut j = i;
+                while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '.') {
+                    j += 1;
+                }
+                let s: String = chars[i..j].iter().collect();
+                job.append(&s, 0.0, fmt(num));
+                i = j;
+            } else if c.is_alphabetic() || c == '_' {
+                let mut j = i;
+                while j < chars.len() && (chars[j].is_alphanumeric() || chars[j] == '_') {
+                    j += 1;
+                }
+                let s: String = chars[i..j].iter().collect();
+                job.append(&s, 0.0, fmt(if KEYWORDS.contains(&s.as_str()) { kw } else { base }));
+                i = j;
+            } else {
+                job.append(&c.to_string(), 0.0, fmt(base));
+                i += 1;
+            }
+        }
+    }
+    job
+}
+
+/// A fenced code block: dark box, monospace, coloured, selectable, scrolls when long.
+pub fn code_block(ui: &mut egui::Ui, code: &str, lang: &str) {
+    egui::Frame::new().fill(if th().dark { Color32::from_rgb(0x1e, 0x1f, 0x22) } else { Color32::from_rgb(0xf6, 0xf8, 0xfa) }).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(760.0));
+        if !lang.is_empty() {
+            ui.label(RichText::new(lang).size(10.5).color(th().faint));
+        }
+        let mut job = highlight(code.trim_end(), 13.0);
+        job.wrap.max_width = ui.available_width();
+        egui::ScrollArea::vertical().drag_to_scroll(false).id_salt(ui.next_auto_id()).max_height(360.0).show(ui, |ui| {
+            ui.add(egui::Label::new(job).selectable(true));
+        });
+    });
+}
+
+/// Message body: markdown (bold, italic, strikethrough, `code`, # headers, > quotes, ``` blocks),
+/// links, @mentions and colour emoji. Text is one selectable block per paragraph, so selecting
+/// and copying text + emoji works.
 pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
+    let mut para: Vec<String> = Vec::new();
+    let mut in_code: Option<(String, Vec<String>)> = None;
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let n = lines.len();
+    for (li, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("```") {
+            match in_code.take() {
+                Some((lang, body)) => code_block(ui, &body.join("\n"), &lang),
+                None => {
+                    if !para.is_empty() {
+                        paragraph(ui, &para.join("\n"), me_lower, false);
+                        para.clear();
+                    }
+                    // ```code``` on one line
+                    if rest.ends_with("```") && rest.len() > 3 {
+                        code_block(ui, rest.trim_end_matches("```"), "");
+                    } else {
+                        in_code = Some((rest.trim().to_string(), Vec::new()));
+                    }
+                }
+            }
+            continue;
+        }
+        match &mut in_code {
+            Some((_, body)) => body.push(line.to_string()),
+            None => para.push(line.to_string()),
+        }
+        let _ = (li, n);
+    }
+    if let Some((lang, body)) = in_code {
+        code_block(ui, &body.join("\n"), &lang);
+    }
+    if !para.is_empty() || edited {
+        paragraph(ui, &para.join("\n"), me_lower, edited);
+    }
+}
+
+fn paragraph(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
     let big = emoji::only_emoji(text);
     let body = FontId::proportional(15.0);
     let efont = FontId::proportional(if big { 40.0 } else { 15.0 });
-    let normal = TextFormat::simple(body.clone(), th().text);
     let mut job = LayoutJob::default();
     job.wrap.max_width = ui.available_width();
-    // (char range, url) for links, (char start, char len, emoji) for emoji
     let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut emojis: Vec<(usize, usize, String)> = Vec::new();
+    let mut quotes: Vec<(usize, usize)> = Vec::new();
     let mut ci = 0usize;
-    let mut push = |job: &mut LayoutJob, s: &str, f: TextFormat, ci: &mut usize| {
+    let push = |job: &mut LayoutJob, s: &str, f: TextFormat, ci: &mut usize| {
         job.append(s, 0.0, f);
         *ci += s.chars().count();
     };
-    let lines: Vec<&str> = text.trim().lines().map(|l| l.trim()).collect();
-    for (li, line) in lines.iter().enumerate() {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_start()).collect();
+    for (li, raw) in lines.iter().enumerate() {
         if li > 0 {
-            push(&mut job, "\n", normal.clone(), &mut ci);
+            push(&mut job, "\n", TextFormat::simple(body.clone(), th().text), &mut ci);
         }
-        for (wi, word) in line.split(' ').enumerate() {
-            if wi > 0 {
-                push(&mut job, " ", normal.clone(), &mut ci);
+        // headers and quotes
+        let (line, size, quote) = if let Some(r) = raw.strip_prefix("### ") {
+            (r, 16.0, false)
+        } else if let Some(r) = raw.strip_prefix("## ") {
+            (r, 19.0, false)
+        } else if let Some(r) = raw.strip_prefix("# ") {
+            (r, 23.0, false)
+        } else if let Some(r) = raw.strip_prefix("> ") {
+            (r, 15.0, true)
+        } else {
+            (*raw, 15.0, false)
+        };
+        let line_start = ci;
+        if quote {
+            push(&mut job, "    ", TextFormat::simple(body.clone(), th().text), &mut ci);
+        }
+        let heading = size > 15.5;
+        for (span, st) in inline_spans(line) {
+            let mut f = TextFormat::simple(if st.code { FontId::monospace(13.5) } else if st.bold || heading { FontId::new(size, FontFamily::Name("semibold".into())) } else { FontId::proportional(size) }, if quote { th().muted } else { th().text });
+            f.italics = st.italic;
+            if st.strike {
+                f.strikethrough = Stroke::new(1.0_f32, th().text);
             }
-            if word.is_empty() {
+            if st.code {
+                f.background = if th().dark { Color32::from_rgb(0x1e, 0x1f, 0x22) } else { Color32::from_gray(230) };
+                push(&mut job, &span, f, &mut ci);
                 continue;
             }
-            if word.starts_with("http://") || word.starts_with("https://") {
-                let mut f = TextFormat::simple(body.clone(), link_color());
-                f.underline = Stroke::new(1.0_f32, link_color());
-                let start = ci;
-                push(&mut job, word, f, &mut ci);
-                links.push((start..ci, word.to_string()));
-            } else if word.starts_with('@') && word.len() > 1 {
-                let me = !me_lower.is_empty() && word[1..].to_lowercase().starts_with(me_lower);
-                let mut f = TextFormat::simple(body.clone(), if th().dark { Color32::from_rgb(0xc7, 0xd2, 0xfe) } else { th().accent });
-                f.background = th().accent.gamma_multiply(if me { 0.45 } else { 0.25 });
-                push(&mut job, word, f, &mut ci);
-            } else {
-                for seg in emoji::segments(word) {
-                    match seg {
-                        emoji::Seg::Text(s) => push(&mut job, s, normal.clone(), &mut ci),
-                        emoji::Seg::Emoji(e) => {
-                            let n = e.chars().count();
-                            emojis.push((ci, n, e.to_string()));
-                            push(&mut job, e, TextFormat::simple(efont.clone(), Color32::TRANSPARENT), &mut ci);
+            for (wi, word) in span.split(' ').enumerate() {
+                if wi > 0 {
+                    push(&mut job, " ", f.clone(), &mut ci);
+                }
+                if word.is_empty() {
+                    continue;
+                }
+                if word.starts_with("http://") || word.starts_with("https://") {
+                    let mut lf = f.clone();
+                    lf.color = link_color();
+                    lf.underline = Stroke::new(1.0_f32, link_color());
+                    let start = ci;
+                    push(&mut job, word, lf, &mut ci);
+                    links.push((start..ci, word.to_string()));
+                } else if word.starts_with('@') && word.len() > 1 {
+                    let me = !me_lower.is_empty() && word[1..].to_lowercase().starts_with(me_lower);
+                    let mut mf = f.clone();
+                    mf.color = if th().dark { Color32::from_rgb(0xc7, 0xd2, 0xfe) } else { th().accent };
+                    mf.background = th().accent.gamma_multiply(if me { 0.45 } else { 0.25 });
+                    push(&mut job, word, mf, &mut ci);
+                } else {
+                    for seg in emoji::segments(word) {
+                        match seg {
+                            emoji::Seg::Text(s) => push(&mut job, s, f.clone(), &mut ci),
+                            emoji::Seg::Emoji(e) => {
+                                let n = e.chars().count();
+                                emojis.push((ci, n, e.to_string()));
+                                let mut ef = TextFormat::simple(if big { efont.clone() } else { FontId::proportional(size) }, Color32::TRANSPARENT);
+                                ef.italics = false;
+                                push(&mut job, e, ef, &mut ci);
+                            }
                         }
                     }
                 }
             }
         }
+        if quote {
+            quotes.push((line_start, ci));
+        }
     }
     if edited {
         push(&mut job, " (edited)", TextFormat::simple(FontId::proportional(11.0), th().faint), &mut ci);
     }
+    if ci == 0 {
+        return;
+    }
     let galley = ui.fonts(|f| f.layout_job(job));
     let resp = ui.add(egui::Label::new(galley.clone()).selectable(true).sense(Sense::click()));
     let origin = resp.rect.min;
+    for (a, b) in quotes {
+        let ra = galley.pos_from_ccursor(CCursor::new(a));
+        let rb = galley.pos_from_ccursor(CCursor::new(b));
+        ui.painter().rect_filled(Rect::from_min_max(origin + Vec2::new(0.0, ra.top()), origin + Vec2::new(3.0, rb.bottom())), 2.0, th().faint);
+    }
     for (start, n, e) in &emojis {
         let a = galley.pos_from_ccursor(CCursor::new(*start));
         let b = galley.pos_from_ccursor(CCursor::new(start + n));
@@ -89,7 +321,6 @@ pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
             emoji::paint(ui, rect, e);
         }
     }
-    // links: pointer over a link → hand cursor, click → browser
     let link_at = |p: egui::Pos2| -> Option<String> {
         let c = galley.cursor_from_pos(p - origin).ccursor.index;
         links.iter().find(|(r, _)| r.contains(&c)).map(|(_, u)| u.clone())
@@ -103,6 +334,84 @@ pub fn rich_text(ui: &mut egui::Ui, text: &str, me_lower: &str, edited: bool) {
             crate::net::open_url(&u);
         }
     }
+}
+
+/// Search field with a drawn magnifier (the font's emoji looked off).
+pub fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str, w: f32) -> egui::Response {
+    let out = egui::Frame::new().fill(th().dock).corner_radius(6.0).inner_margin(egui::Margin { left: 26, right: 6, top: 3, bottom: 3 }).show(ui, |ui| {
+        ui.add(egui::TextEdit::singleline(text).hint_text(hint).frame(false).desired_width(w - 32.0))
+    });
+    let r = out.response.rect;
+    let c = r.left_center() + Vec2::new(13.0, -1.0);
+    let st = Stroke::new(1.6_f32, th().faint);
+    ui.painter().circle_stroke(c, 4.5, st);
+    ui.painter().line_segment([c + Vec2::new(3.3, 3.3), c + Vec2::new(7.0, 7.0)], st);
+    out.inner
+}
+
+/// Thin seek bar you can click or drag; returns a new position (0..1) when changed.
+pub fn seek_bar(ui: &mut egui::Ui, r: Rect, frac: f32, id: egui::Id) -> Option<f32> {
+    let resp = ui.interact(r.expand2(Vec2::new(0.0, 10.0)), id, Sense::click_and_drag());
+    let hot = resp.hovered() || resp.dragged();
+    let h = if hot { 9.0 } else { 7.0 };
+    let bar = Rect::from_center_size(r.center(), Vec2::new(r.width(), h));
+    ui.painter().rect_filled(bar, h / 2.0, Color32::from_white_alpha(70));
+    let mut f = bar;
+    f.set_width(bar.width() * frac.clamp(0.0, 1.0));
+    ui.painter().rect_filled(f, h / 2.0, th().accent);
+    if hot {
+        ui.painter().circle_filled(egui::pos2(f.right(), bar.center().y), 6.0, Color32::WHITE);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.dragged() || resp.clicked() {
+        resp.interact_pointer_pos().map(|p| ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0))
+    } else {
+        None
+    }
+}
+
+/// Preview of a text/code file in chat: highlighted, collapsed to a few lines, expandable.
+pub fn code_file(ui: &mut egui::Ui, id: u64, name: &str, size: u64, body: &str, cut: bool) -> Option<&'static str> {
+    let key = egui::Id::new(("code-open", id));
+    let open = ui.ctx().data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+    let mut act = None;
+    egui::Frame::new().fill(if th().dark { Color32::from_rgb(0x1e, 0x1f, 0x22) } else { Color32::from_rgb(0xf6, 0xf8, 0xfa) }).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(560.0));
+        egui::Frame::new().inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let shown: String = if open { body.to_string() } else { body.lines().take(6).collect::<Vec<_>>().join("\n") };
+            let mut job = highlight(&shown, 12.5);
+            job.wrap.max_width = ui.available_width();
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt(("code", id)).max_height(if open { 420.0 } else { 130.0 }).show(ui, |ui| {
+                ui.add(egui::Label::new(job).selectable(true));
+                if open && cut {
+                    ui.label(RichText::new("… preview ends here — open the file for the rest").size(11.0).color(th().faint));
+                }
+            });
+        });
+        egui::Frame::new().fill(th().panel).inner_margin(egui::Margin::symmetric(10, 6)).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if icon_btn(ui, if open { "\u{e073}" } else { ic::CHEVRON_DOWN }, th().muted, if open { "Collapse" } else { "Expand" }).clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(key, !open));
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(name).size(13.0).color(th().text));
+                    ui.label(RichText::new(human(size)).size(11.0).color(th().faint));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_btn(ui, ic::DOWNLOAD, th().muted, "Save as…").clicked() {
+                        act = Some("save");
+                    }
+                    if icon_btn(ui, ic::EXTERNAL, th().muted, "Open").clicked() {
+                        act = Some("open");
+                    }
+                });
+            });
+        });
+    });
+    act
 }
 
 /// Multiline composer. Enter sends (returned as true), Shift+Enter adds a line.
@@ -126,6 +435,7 @@ pub fn composer_edit(ui: &mut egui::Ui, id: egui::Id, text: &mut String, hint: &
     let out = egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .max_height(180.0)
+        .min_scrolled_height(22.0)
         .stick_to_bottom(true)
         .show(ui, |ui| {
             egui::TextEdit::multiline(text)

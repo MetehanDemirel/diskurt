@@ -121,7 +121,8 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
     let dm = if s.draw_mouse { "1" } else { "0" };
     let hw_in = s.capture == "ddagrab";
     if s.capture == "camera" {
-        push(&mut a, &["-f", "dshow", "-rtbufsize", "64M", "-framerate", &fps.clone(), "-i", &format!("video={}", s.camera)]);
+        // let the camera pick its own frame rate; forcing one makes many webcams refuse to open
+        push(&mut a, &["-f", "dshow", "-rtbufsize", "64M", "-i", &format!("video={}", s.camera)]);
     } else if hw_in {
         push(&mut a, &["-f", "lavfi", "-i", &format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}", s.monitor, fps, dm)]);
     } else {
@@ -147,6 +148,11 @@ pub fn encoder_args(s: &Settings) -> Vec<String> {
                 _ => vf.push("format=nv12".into()),
             }
         }
+    }
+    if s.capture == "camera" {
+        // webcams deliver YUY2/MJPEG; every encoder takes yuv420p/nv12
+        vf.retain(|f| !f.starts_with("format="));
+        vf.push(if fam == "sw" || fam == "nvenc" { "format=yuv420p".into() } else { "format=nv12".into() });
     }
     if !vf.is_empty() {
         push(&mut a, &["-vf", &vf.join(",")]);
@@ -315,7 +321,7 @@ impl Drop for Streamer {
 }
 
 /// Read FLV from the encoder. Returns how many video frames were delivered.
-fn pump_flv(out: &mut impl Read, on_header: &mut Option<Box<dyn FnOnce(Vec<u8>, u32, u32) + Send>>, on_frame: &mut dyn FnMut(bool, Vec<u8>), bytes: &AtomicU64, frames: &AtomicU64) -> u64 {
+fn pump_flv(out: &mut impl Read, on_header: &mut dyn FnMut(Vec<u8>, u32, u32), on_frame: &mut dyn FnMut(bool, Vec<u8>), bytes: &AtomicU64, frames: &AtomicU64) -> u64 {
     let mut n = 0u64;
     let _ = (|| -> std::io::Result<()> {
         let mut hdr = [0u8; 13];
@@ -348,9 +354,7 @@ fn pump_flv(out: &mut impl Read, on_header: &mut Option<Box<dyn FnOnce(Vec<u8>, 
                     TagKind::Frame(key) => {
                         if header_open {
                             header_open = false;
-                            if let Some(f) = on_header.take() {
-                                f(header.clone(), w, h);
-                            }
+                            on_header(header.clone(), w, h);
                         }
                         bytes.fetch_add(tag.len() as u64, Ordering::Relaxed);
                         frames.fetch_add(1, Ordering::Relaxed);
@@ -373,13 +377,19 @@ impl Streamer {
     pub fn start(
         s: &Settings,
         log: Arc<Mutex<Vec<String>>>,
-        on_header: impl FnOnce(Vec<u8>, u32, u32) + Send + 'static,
+        mut on_header: impl FnMut(Vec<u8>, u32, u32) + Send + 'static,
         mut on_frame: impl FnMut(bool, Vec<u8>) + Send + 'static,
         on_exit: impl FnOnce(Option<String>) + Send + 'static,
     ) -> anyhow::Result<Streamer> {
         pin_ffmpeg_to_display_gpu(s);
         let mut attempts: Vec<(String, Settings)> = vec![("your settings".into(), s.clone())];
-        if s.custom_encoder_cmd.trim().is_empty() {
+        if s.capture == "camera" {
+            if s.encoder != "libx264" {
+                let mut x = s.clone();
+                x.encoder = "libx264".into();
+                attempts.push(("CPU encoder (x264)".into(), x));
+            }
+        } else if s.custom_encoder_cmd.trim().is_empty() {
             if s.capture == "ddagrab" {
                 let mut g = s.clone();
                 g.capture = "gdigrab".into();
@@ -405,11 +415,18 @@ impl Streamer {
         *child.lock() = Some(c0);
         let (ch, st, b2, f2, lg) = (child.clone(), stopped.clone(), bytes.clone(), frames.clone(), log.clone());
         std::thread::Builder::new().name("enc-read".into()).spawn(move || {
-            let mut on_header: Option<Box<dyn FnOnce(Vec<u8>, u32, u32) + Send>> = Some(Box::new(on_header));
             let mut out = Some(out0);
             let mut error = None;
+            // the attempt that streamed; when capture is lost (UAC prompt / secure desktop, display
+            // change) we restart it instead of ending the stream
+            let mut good: Option<usize> = None;
+            let mut lost_for = 0u32;
+            'outer: loop {
             for (i, (label, cfg)) in attempts.iter().enumerate() {
-                if i > 0 {
+                if good.is_some_and(|g| g != i) {
+                    continue;
+                }
+                if out.is_none() {
                     let args = encoder_args(cfg);
                     lg.lock().push(format!("[enc] retrying with {label}: ffmpeg {}", args.join(" ")));
                     match spawn(cfg, &args, false) {
@@ -430,13 +447,30 @@ impl Streamer {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
-                if st.load(Ordering::SeqCst) || n > 0 {
+                if st.load(Ordering::SeqCst) {
                     error = None;
-                    break; // user stopped, or it streamed fine and then ended
+                    break 'outer;
+                }
+                if n > 0 {
+                    // it was streaming and capture dropped: start it again
+                    good = Some(i);
+                    lost_for = 0;
+                    error = None;
+                    lg.lock().push("[enc] capture lost (UAC prompt or display change?) — restarting".into());
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    continue 'outer;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(150)); // let stderr drain
                 let why = lg.lock().iter().rev().filter(|l| l.starts_with("[enc]") && !l.contains("ffmpeg ")).take(2).cloned().collect::<Vec<_>>();
                 error = Some(if why.is_empty() { format!("{label} failed") } else { why.into_iter().rev().collect::<Vec<_>>().join(" · ") });
+            }
+            // recovering: keep trying for up to two minutes while the secure desktop is up
+            if good.is_some() && lost_for < 120 && !st.load(Ordering::SeqCst) {
+                lost_for += 1;
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                continue 'outer;
+            }
+            break;
             }
             on_exit(error);
         })?;

@@ -74,6 +74,12 @@ impl Session {
     }
 }
 
+/// Stream info for a stream id (`user`, or `user | CAM_BIT` for their webcam).
+pub fn stream_of(users: &BTreeMap<u16, UserInfo>, vid: u16) -> Option<StreamInfo> {
+    let u = users.get(&(vid & !CAM_BIT))?;
+    if vid & CAM_BIT != 0 { u.camera.clone() } else { u.stream.clone() }
+}
+
 pub fn local_offset_secs() -> i64 {
     use std::sync::OnceLock;
     static OFF: OnceLock<i64> = OnceLock::new();
@@ -101,6 +107,7 @@ pub struct Client {
     pub session: Arc<Mutex<Session>>,
     pub viewers: Arc<Mutex<HashMap<u16, Viewer>>>,
     pub streamer: Option<Streamer>,
+    pub cam_streamer: Option<Streamer>,
     pub audio: Option<Engine>,
     pub files: Arc<FileService>,
     pub log: Arc<Mutex<Vec<String>>>,
@@ -129,6 +136,7 @@ impl Drop for Client {
         self.control_active.store(false, Ordering::SeqCst);
         *self.injector.lock() = None;
         self.streamer = None;
+        self.cam_streamer = None;
         self.audio = None;
         self.viewers.lock().clear();
         let _ = self.sock.shutdown(Shutdown::Both);
@@ -425,6 +433,17 @@ impl Client {
                                         u.stream = Some(info);
                                     }
                                 }
+                                S2C::CamStarted { id, info } => {
+                                    if let Some(u) = ss.users.get_mut(&id) {
+                                        u.camera = Some(info);
+                                    }
+                                }
+                                S2C::CamStopped(id) => {
+                                    if let Some(u) = ss.users.get_mut(&id) {
+                                        u.camera = None;
+                                    }
+                                    viewers.lock().remove(&(id | CAM_BIT));
+                                }
                                 S2C::StreamStopped(id) => {
                                     if let Some(u) = ss.users.get_mut(&id) {
                                         u.stream = None;
@@ -455,7 +474,7 @@ impl Client {
                         }
                         K_HEADER if p.len() > 2 => {
                             let user = u16::from_le_bytes([p[0], p[1]]);
-                            let info = session.lock().users.get(&user).and_then(|u| u.stream.clone()).or_else(|| pending.lock().get(&user).cloned());
+                            let info = stream_of(&session.lock().users, user).or_else(|| pending.lock().get(&user).cloned());
                             // never drop a header: fall back to unknown size (decoder scales to 1080p)
                             let info = info.unwrap_or(StreamInfo { codec: "?".into(), width: 0, height: 0, fps: 0, bitrate_kbps: 0, has_audio: false });
                             let mut vs = viewers.lock();
@@ -519,6 +538,7 @@ impl Client {
             session,
             viewers,
             streamer: None,
+            cam_streamer: None,
             audio: Some(audio),
             files,
             log,
@@ -569,7 +589,7 @@ impl Client {
 
     pub fn watch(&self, user: u16, on: bool) {
         if on {
-            if let Some(info) = self.session.lock().users.get(&user).and_then(|u| u.stream.clone()) {
+            if let Some(info) = stream_of(&self.session.lock().users, user) {
                 self.pending_watch.lock().insert(user, info);
             }
             self.watching.lock().insert(user, Instant::now());
@@ -586,7 +606,7 @@ impl Client {
 
     /// Called every UI frame: keeps watched streams alive without the user having to rejoin.
     pub fn tick(&mut self) {
-        let streams: HashMap<u16, bool> = self.session.lock().users.values().map(|u| (u.id, u.stream.is_some())).collect();
+        let streams: HashMap<u16, bool> = self.session.lock().users.values().flat_map(|u| [(u.id, u.stream.is_some()), (u.id | CAM_BIT, u.camera.is_some())]).collect();
         let mut resend = Vec::new();
         {
             let mut w = self.watching.lock();
@@ -777,7 +797,7 @@ impl Client {
             self.log.clone(),
             move |header, w, h| {
                 // StreamStart first so viewers know the size before the header arrives
-                let info = StreamInfo { codec, width: w, height: h, fps, bitrate_kbps: kbps, has_audio };
+                let info = StreamInfo { codec: codec.clone(), width: w, height: h, fps, bitrate_kbps: kbps, has_audio };
                 let _ = ctrl_tx.send(ctrl(&C2S::StreamStart(info)));
                 let _ = ctrl_tx.send(frame(K_HEADER, &header));
             },
@@ -811,6 +831,62 @@ impl Client {
             }
         }
         Ok(())
+    }
+
+    /// Webcam as a second stream (`my id | CAM_BIT`), independent of screen sharing.
+    pub fn start_camera(&mut self, s: &Settings) -> anyhow::Result<()> {
+        self.stop_camera();
+        let mut cs = s.clone();
+        cs.capture = "camera".into();
+        if cs.camera.is_empty() {
+            cs.camera = crate::video::list_cameras(s).into_iter().next().ok_or_else(|| anyhow::anyhow!("no webcam found"))?;
+        }
+        cs.fps = 30;
+        cs.out_height = cs.out_height.min(720).max(360);
+        cs.bitrate_kbps = 1_500;
+        let (ctrl_tx, video_tx, ctrl_exit) = (self.ctrl_tx.clone(), self.video_tx.clone(), self.ctrl_tx.clone());
+        let codec = crate::video::codec_name(&cs.encoder).to_string();
+        let mut need_key = false;
+        let err = self.stream_error.clone();
+        let st = Streamer::start(
+            &cs,
+            self.log.clone(),
+            move |header, w, h| {
+                let info = StreamInfo { codec: codec.clone(), width: w, height: h, fps: 30, bitrate_kbps: 1_500, has_audio: false };
+                let _ = ctrl_tx.send(ctrl(&C2S::CamStart(info)));
+                let _ = ctrl_tx.send(frame(K_CAM_HEADER, &header));
+            },
+            move |key, tag| {
+                if need_key && !key {
+                    return;
+                }
+                need_key = false;
+                let mut p = Vec::with_capacity(tag.len() + 1);
+                p.push(FLAG_CAM | if key { FLAG_KEY } else { 0 });
+                p.extend_from_slice(&tag);
+                if let Err(TrySendError::Full(_)) = video_tx.try_send(frame(K_VIDEO, &p)) {
+                    need_key = true;
+                }
+            },
+            move |e: Option<String>| {
+                if let Some(e) = e {
+                    *err.lock() = Some(format!("Webcam: {e}"));
+                }
+                let _ = ctrl_exit.send(ctrl(&C2S::CamStop));
+            },
+        )?;
+        self.cam_streamer = Some(st);
+        let me = self.my_id() | CAM_BIT;
+        self.watch(me, true);
+        Ok(())
+    }
+
+    pub fn stop_camera(&mut self) {
+        if self.cam_streamer.take().is_some() {
+            self.send(C2S::CamStop);
+        }
+        let me = self.my_id() | CAM_BIT;
+        self.watch(me, false);
     }
 
     pub fn stop_stream(&mut self) {

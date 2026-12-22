@@ -50,61 +50,89 @@ impl App {
         }
     }
 
-    /// The small player drawn in a message: video, play/pause, seek, volume, expand, close.
+    /// The player drawn inside a message, Discord style: controls appear over the video on hover
+    /// (play, seek, time, volume with a pop-up slider, bigger player, close) plus save in the corner.
     pub(super) fn inline_player(&mut self, ui: &mut egui::Ui, w: f32) {
         let ctx = ui.ctx().clone();
         let mut expand = false;
         let mut close = false;
         let Some(pv) = self.player.as_mut() else { return };
         let Some(p) = pv.player.as_mut() else {
-            ui.label(RichText::new(pv.error.clone().unwrap_or_else(|| "Loading…".into())).color(th().muted));
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, w * 9.0 / 16.0), Sense::hover());
+            ui.painter().rect_filled(r, 8.0, Color32::BLACK);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, pv.error.clone().unwrap_or_else(|| "Loading…".into()), FontId::proportional(13.0), Color32::GRAY);
             return;
         };
         let vid = Vec2::new(p.info.w as f32, p.info.h as f32);
-        let k = (w / vid.x).min(260.0 / vid.y);
+        let k = (w / vid.x).min(400.0 / vid.y);
         let (r, resp) = ui.allocate_exact_size(vid * k, Sense::click());
-        ui.painter().rect_filled(r, 6.0, Color32::BLACK);
+        ui.painter().rect_filled(r, 8.0, Color32::BLACK);
         if let Some(t) = &pv.tex {
             paint_video(ui.painter(), r, t.id());
         }
-        if resp.clicked() {
-            let pz = p.is_paused();
-            p.set_paused(!pz);
+        let vol_key = egui::Id::new("inline-vol-open");
+        let vol_open = ctx.data(|d| d.get_temp::<bool>(vol_key).unwrap_or(false));
+        let paused = p.is_paused() || p.ended.load(Ordering::SeqCst);
+        let show = resp.hovered() || paused || vol_open || ui.rect_contains_pointer(r);
+        if show {
+            // bottom bar
+            let bar = Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 40.0), r.max);
+            ui.painter().rect_filled(bar, egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, Color32::from_black_alpha(170));
+            let btn = |ui: &mut egui::Ui, at: egui::Pos2, glyph: &str, tip: &str, id: &str| -> egui::Response {
+                let br = Rect::from_center_size(at, Vec2::splat(26.0));
+                let resp = ui.interact(br, egui::Id::new(("ip", id)), Sense::click());
+                ui.painter().text(br.center(), Align2::CENTER_CENTER, glyph, FontId::new(16.0, FontFamily::Name("icons".into())), if resp.hovered() { Color32::WHITE } else { Color32::from_white_alpha(210) });
+                resp.on_hover_text(tip)
+            };
+            let cy = bar.center().y;
+            if btn(ui, egui::pos2(bar.left() + 20.0, cy), if paused { ic::PLAY } else { ic::PAUSE }, "Play / pause", "pp").clicked() {
+                p.set_paused(!paused);
+            }
+            let dur = p.info.duration.max(0.1);
+            let pos = pv.scrub.unwrap_or_else(|| p.position());
+            let time = format!("{} / {}", fmt_time(pos), fmt_time(dur));
+            ui.painter().text(egui::pos2(bar.left() + 40.0, cy), Align2::LEFT_CENTER, &time, FontId::proportional(12.0), Color32::WHITE);
+            let seek = Rect::from_min_max(egui::pos2(bar.left() + 130.0, cy - 2.0), egui::pos2(bar.right() - 84.0, cy + 2.0));
+            if let Some(f) = chat::seek_bar(ui, seek, (pos / dur) as f32, egui::Id::new("inline-seek")) {
+                p.seek(f as f64 * dur);
+            }
+            let vr = btn(ui, egui::pos2(bar.right() - 60.0, cy), if f32::from_bits(p.volume.load(Ordering::Relaxed)) <= 0.001 { ic::VOLUME_X } else { ic::VOLUME }, "Volume", "vol");
+            if vr.clicked() {
+                ctx.data_mut(|d| d.insert_temp(vol_key, !vol_open));
+            }
+            if btn(ui, egui::pos2(bar.right() - 22.0, cy), ic::EXPAND, "Bigger player", "big").clicked() {
+                expand = true;
+            }
+            if vol_open {
+                // vertical volume slider above the speaker icon
+                let vr2 = Rect::from_center_size(egui::pos2(bar.right() - 60.0, bar.top() - 68.0), Vec2::new(36.0, 120.0));
+                ui.painter().rect_filled(vr2, 8.0, Color32::from_black_alpha(200));
+                let track = Rect::from_center_size(vr2.center(), Vec2::new(8.0, 96.0));
+                ui.painter().rect_filled(track, 2.0, Color32::from_white_alpha(70));
+                let vol = f32::from_bits(p.volume.load(Ordering::Relaxed)).clamp(0.0, 2.0) / 2.0;
+                let fill = Rect::from_min_max(egui::pos2(track.left(), track.bottom() - track.height() * vol), track.max);
+                ui.painter().rect_filled(fill, 2.0, th().accent);
+                let resp = ui.interact(vr2, egui::Id::new("inline-vol"), Sense::click_and_drag());
+                if let Some(pp) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+                    let v = ((track.bottom() - pp.y) / track.height()).clamp(0.0, 1.0) * 2.0;
+                    p.volume.store(v.to_bits(), Ordering::Relaxed);
+                }
+                if ui.input(|i| i.pointer.any_pressed()) && !ui.ctx().pointer_interact_pos().map(|q| vr2.contains(q) || Rect::from_center_size(egui::pos2(bar.right() - 60.0, cy), Vec2::splat(26.0)).contains(q)).unwrap_or(false) {
+                    ctx.data_mut(|d| d.insert_temp(vol_key, false));
+                }
+            }
+            // top-right: close
+            if btn(ui, r.right_top() + Vec2::new(-18.0, 18.0), ic::X, "Close", "x").clicked() {
+                close = true;
+            }
+        }
+        if resp.clicked() && !ui.ctx().pointer_interact_pos().map(|q| q.y > r.bottom() - 40.0).unwrap_or(false) {
+            p.set_paused(!paused);
         }
         if resp.double_clicked() {
             expand = true;
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let paused = p.is_paused() || p.ended.load(Ordering::SeqCst);
-            if ui.add(egui::Button::new(RichText::new(if paused { "▶" } else { "⏸" }).size(13.0)).frame(false)).clicked() {
-                p.set_paused(!paused);
-            }
-            let dur = p.info.duration.max(0.1);
-            let mut t = pv.scrub.unwrap_or_else(|| p.position());
-            ui.label(RichText::new(fmt_time(t)).monospace().size(11.0).color(th().muted));
-            ui.spacing_mut().slider_width = (r.width() - 190.0).max(60.0);
-            let sr = ui.add(egui::Slider::new(&mut t, 0.0..=dur).show_value(false));
-            if sr.dragged() {
-                pv.scrub = Some(t);
-            }
-            if sr.drag_stopped() || (sr.changed() && !sr.dragged()) {
-                p.seek(t);
-                pv.scrub = None;
-            }
-            let mut vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
-            ui.spacing_mut().slider_width = 50.0;
-            if ui.add(egui::Slider::new(&mut vol, 0.0..=2.0).show_value(false)).on_hover_text("Volume").changed() {
-                p.volume.store(vol.to_bits(), Ordering::Relaxed);
-            }
-            if ui.add(egui::Button::new(icon(ic::MAXIMIZE, 13.0)).frame(false)).on_hover_text("Bigger player").clicked() {
-                expand = true;
-            }
-            if ui.add(egui::Button::new(icon(ic::X, 13.0)).frame(false)).on_hover_text("Close").clicked() {
-                close = true;
-            }
-        });
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
         if expand {
             pv.inline = None;
         }
@@ -320,7 +348,7 @@ impl App {
                 let mut t = pv.scrub.unwrap_or_else(|| p.position());
                 ui.label(RichText::new(format!("{} / {}", fmt_time(t), fmt_time(dur))).monospace().size(12.0).color(Color32::WHITE));
                 let vol_w = 150.0;
-                let rest = ui.available_width() - vol_w - 190.0;
+                let rest = ui.available_width() - vol_w - 160.0;
                 ui.spacing_mut().slider_width = rest.max(80.0);
                 let r = ui.add(egui::Slider::new(&mut t, 0.0..=dur).show_value(false));
                 if r.dragged() {
@@ -330,7 +358,8 @@ impl App {
                     p.seek(t);
                     pv.scrub = None;
                 }
-                ui.spacing_mut().slider_width = 90.0;
+                ui.spacing_mut().slider_width = 140.0;
+                ui.spacing_mut().interact_size.y = 26.0;
                 let mut vol = f32::from_bits(p.volume.load(Ordering::Relaxed));
                 ui.label(icon(if vol <= 0.001 { ic::VOLUME_X } else { ic::VOLUME }, 15.0).color(Color32::WHITE));
                 if ui.add(egui::Slider::new(&mut vol, 0.0..=2.0).show_value(false)).changed() {
@@ -360,7 +389,8 @@ impl App {
         }
     }
 
-    /// Streams popped out into their own windows.
+    /// Streams popped out into their own borderless always-on-top windows: drag to move,
+    /// corner to resize, double-click for fullscreen, × (on hover) to put it back.
     pub(super) fn popouts(&mut self, ctx: &egui::Context) {
         let ids: Vec<u16> = self.popped.iter().copied().collect();
         for id in ids {
@@ -372,18 +402,24 @@ impl App {
                 self.popped.remove(&id);
                 continue;
             }
-            let name = c.session.lock().users.get(&id).map(|u| u.name.clone()).unwrap_or_default();
+            let name = c.session.lock().users.get(&(id & !crate::proto::CAM_BIT)).map(|u| u.name.clone()).unwrap_or_default();
             let tex = self.textures.get(&id).map(|t| t.0.clone());
             let mut back = false;
             let vid = egui::ViewportId::from_hash_of(("popout", id));
             ctx.show_viewport_immediate(
                 vid,
-                egui::ViewportBuilder::default().with_title(format!("{name}'s stream — diskurt")).with_always_on_top().with_inner_size([640.0, 360.0]).with_min_inner_size([320.0, 180.0]).with_icon(std::sync::Arc::new(egui::IconData { rgba: crate::icon::icon_rgba(64), width: 64, height: 64 })),
+                egui::ViewportBuilder::default()
+                    .with_title(format!("{name} — diskurt"))
+                    .with_decorations(false)
+                    .with_always_on_top()
+                    .with_inner_size([640.0, 360.0])
+                    .with_min_inner_size([240.0, 135.0])
+                    .with_icon(std::sync::Arc::new(egui::IconData { rgba: crate::icon::icon_rgba(64), width: 64, height: 64 })),
                 |ctx, _| {
                     let fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                     egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
                         let r = ui.max_rect();
-                        let resp = ui.interact(r, egui::Id::new(("pop-area", id)), Sense::click());
+                        let resp = ui.interact(r, egui::Id::new(("pop-area", id)), Sense::click_and_drag());
                         match &tex {
                             Some(t) => {
                                 let ts = t.size_vec2();
@@ -391,17 +427,38 @@ impl App {
                                 ui.painter().image(t.id(), Rect::from_center_size(r.center(), ts * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                             }
                             None => {
-                                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Connecting to stream…", FontId::proportional(15.0), Color32::GRAY);
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Connecting…", FontId::proportional(14.0), Color32::GRAY);
                             }
                         }
-                        if ui.rect_contains_pointer(r) {
-                            ui.painter().text(r.left_top() + Vec2::new(12.0, 14.0), Align2::LEFT_CENTER, "Double-click: fullscreen · Esc: exit fullscreen · close this window to put it back", FontId::proportional(12.0), Color32::from_white_alpha(170));
+                        if resp.drag_started() && !fs {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                         }
                         if resp.double_clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
                         }
                         if fs && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                        }
+                        if ui.rect_contains_pointer(r) && !fs {
+                            // close
+                            let x = Rect::from_center_size(r.right_top() + Vec2::new(-16.0, 16.0), Vec2::splat(24.0));
+                            let xr = ui.interact(x, egui::Id::new(("pop-x", id)), Sense::click());
+                            ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { RED } else { Color32::from_black_alpha(170) });
+                            ui.painter().text(x.center(), Align2::CENTER_CENTER, ic::X, FontId::new(13.0, FontFamily::Name("icons".into())), Color32::WHITE);
+                            if xr.on_hover_text("Put it back").clicked() {
+                                back = true;
+                            }
+                            // resize from the bottom-right corner
+                            let rh = Rect::from_min_size(r.right_bottom() - Vec2::splat(18.0), Vec2::splat(18.0));
+                            let rr = ui.interact(rh, egui::Id::new(("pop-rs", id)), Sense::drag());
+                            ui.painter().line_segment([rh.right_top() + Vec2::new(-3.0, 4.0), rh.left_bottom() + Vec2::new(4.0, -3.0)], Stroke::new(1.5_f32, Color32::from_white_alpha(180)));
+                            ui.painter().line_segment([rh.right_top() + Vec2::new(-3.0, 10.0), rh.left_bottom() + Vec2::new(10.0, -3.0)], Stroke::new(1.5_f32, Color32::from_white_alpha(180)));
+                            if rr.hovered() {
+                                ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+                            }
+                            if rr.drag_started() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
+                            }
                         }
                     });
                     if ctx.input(|i| i.viewport().close_requested()) {

@@ -100,6 +100,7 @@ pub struct Settings {
     pub video_queue_frames: usize,
     pub tcp_nodelay: bool,
     pub file_port: u16,
+    #[serde(rename = "stream_stats")]
     pub show_stats: bool,
     pub high_priority: bool,
     pub firewall_path: String,
@@ -116,6 +117,11 @@ pub struct Settings {
     pub pip_size: f32,
     pub avatar: Option<String>,
     pub banner: Option<String>,
+    // more global hotkeys (0 = not set)
+    pub stream_key: u32,
+    pub camera_key: u32,
+    pub disconnect_key: u32,
+    pub pip_key: u32,
 }
 
 impl Default for Settings {
@@ -205,7 +211,7 @@ impl Default for Settings {
             video_queue_frames: 30,
             tcp_nodelay: true,
             file_port: 47801,
-            show_stats: true,
+            show_stats: false,
             high_priority: true,
             firewall_path: String::new(),
 
@@ -218,6 +224,10 @@ impl Default for Settings {
             pip_size: 400.0,
             avatar: None,
             banner: None,
+            stream_key: 0,
+            camera_key: 0,
+            disconnect_key: 0,
+            pip_key: 0,
         }
     }
 }
@@ -236,7 +246,8 @@ pub fn install_dir() -> PathBuf {
 
 /// Settings, contacts, DMs, the hosted server and the GIF library.
 pub fn data_dir() -> PathBuf {
-    let d = install_dir().join("data");
+    // DISKURT_DATA_DIR lets a second (test) copy run with its own settings and server
+    let d = std::env::var_os("DISKURT_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| install_dir().join("data"));
     let _ = std::fs::create_dir_all(&d);
     d
 }

@@ -477,7 +477,7 @@ impl App {
                         self.dm_pending.remove(i);
                     }
                 }
-                egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 6, right: 6, top: 1, bottom: 1 }).show(ui, |ui| {
+                egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 8, right: 8, top: 7, bottom: 7 }).show(ui, |ui| {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if icon_btn(ui, ic::PAPERCLIP, th().muted, "Send a file (up to 50 MB)").clicked() {
                             if let Some(list) = rfd::FileDialog::new().pick_files() {

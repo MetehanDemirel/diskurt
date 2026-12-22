@@ -45,6 +45,9 @@ struct Conn {
     header: Option<Arc<Vec<u8>>>,
     gop: Vec<Arc<Vec<u8>>>,
     gop_bytes: usize,
+    cam_header: Option<Arc<Vec<u8>>>,
+    cam_gop: Vec<Arc<Vec<u8>>>,
+    cam_gop_bytes: usize,
     sock: TcpStream,
     bulk: Sender<Vec<u8>>,
     uploads: HashMap<u32, Upload>,
@@ -597,6 +600,9 @@ fn handle_conn(mut sock: TcpStream, state: Arc<Mutex<State>>, udp_port: u16) {
                 header: None,
                 gop: Vec::new(),
                 gop_bytes: 0,
+                cam_header: None,
+                cam_gop: Vec::new(),
+                cam_gop_bytes: 0,
                 sock: ssock,
                 bulk: bulk_tx,
                 uploads: HashMap::new(),
@@ -631,19 +637,27 @@ fn handle_conn(mut sock: TcpStream, state: Arc<Mutex<State>>, udp_port: u16) {
                 }
                 handle_ctrl(&mut st, id, msg);
             }
-            K_HEADER => {
+            K_HEADER | K_CAM_HEADER => {
+                let cam = kind == K_CAM_HEADER;
+                let vid = if cam { id | CAM_BIT } else { id };
                 let h = Arc::new(payload);
                 if let Some(c) = st.conns.get_mut(&id) {
-                    c.header = Some(h.clone());
-                    c.gop.clear();
-                    c.gop_bytes = 0;
+                    if cam {
+                        c.cam_header = Some(h.clone());
+                        c.cam_gop.clear();
+                        c.cam_gop_bytes = 0;
+                    } else {
+                        c.header = Some(h.clone());
+                        c.gop.clear();
+                        c.gop_bytes = 0;
+                    }
                 }
-                let mut hdr = id.to_le_bytes().to_vec();
+                let mut hdr = vid.to_le_bytes().to_vec();
                 hdr.extend_from_slice(&h);
                 let f = frame(K_HEADER, &hdr);
                 for c in st.conns.values_mut() {
-                    if c.watching.contains(&id) {
-                        c.need_key.insert(id);
+                    if c.watching.contains(&vid) {
+                        c.need_key.insert(vid);
                         let _ = c.ctrl.send(f.clone());
                     }
                 }
@@ -659,36 +673,39 @@ fn handle_conn(mut sock: TcpStream, state: Arc<Mutex<State>>, udp_port: u16) {
             }
             K_VIDEO if !payload.is_empty() => {
                 let key = payload[0] & FLAG_KEY != 0;
+                let cam = payload[0] & FLAG_CAM != 0;
+                let vid = if cam { id | CAM_BIT } else { id };
                 let mut v = Vec::with_capacity(payload.len() + 2);
-                v.extend_from_slice(&id.to_le_bytes());
+                v.extend_from_slice(&vid.to_le_bytes());
                 v.extend_from_slice(&payload);
                 let f = Arc::new(frame(K_VIDEO, &v));
                 if let Some(me) = st.conns.get_mut(&id) {
+                    let (gop, bytes) = if cam { (&mut me.cam_gop, &mut me.cam_gop_bytes) } else { (&mut me.gop, &mut me.gop_bytes) };
                     if key {
-                        me.gop.clear();
-                        me.gop_bytes = 0;
+                        gop.clear();
+                        *bytes = 0;
                     }
-                    if !me.gop.is_empty() || key {
-                        me.gop_bytes += f.len();
-                        me.gop.push(f.clone());
-                        if me.gop.len() > GOP_MAX_FRAMES || me.gop_bytes > GOP_MAX_BYTES {
-                            me.gop.clear();
-                            me.gop_bytes = 0;
+                    if !gop.is_empty() || key {
+                        *bytes += f.len();
+                        gop.push(f.clone());
+                        if gop.len() > GOP_MAX_FRAMES || *bytes > GOP_MAX_BYTES {
+                            gop.clear();
+                            *bytes = 0;
                         }
                     }
                 }
                 for c in st.conns.values_mut() {
-                    if !c.watching.contains(&id) {
+                    if !c.watching.contains(&vid) {
                         continue;
                     }
-                    if c.need_key.contains(&id) {
+                    if c.need_key.contains(&vid) {
                         if !key {
                             continue;
                         }
-                        c.need_key.remove(&id);
+                        c.need_key.remove(&vid);
                     }
                     if let Err(TrySendError::Full(_)) = c.video.try_send(f.clone()) {
-                        c.need_key.insert(id);
+                        c.need_key.insert(vid);
                     }
                 }
             }
@@ -712,6 +729,8 @@ fn remove_conn(st: &mut State, id: u16) {
     for (sid, c) in st.conns.iter_mut() {
         c.watching.remove(&id);
         c.need_key.remove(&id);
+        c.watching.remove(&(id | CAM_BIT));
+        c.need_key.remove(&(id | CAM_BIT));
         c.asked.remove(&id);
         if c.controller == Some(id) {
             c.controller = None;
@@ -894,7 +913,7 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             c.info.status = status.chars().take(80).collect();
             c.info.about = about.chars().take(400).collect();
             c.info.presence = presence.min(2);
-            c.info.avatar = avatar.filter(|a| a.len() < 96 * 1024);
+            c.info.avatar = avatar.filter(|a| a.len() < 256 * 1024);
             c.info.banner = banner.filter(|b| b.len() < 200 * 1024);
             let info = c.info.clone();
             st.broadcast(&S2C::UserUpdate(info), None);
@@ -1043,6 +1062,27 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             }
             st.broadcast(&S2C::StreamStarted { id, info }, None);
         }
+        C2S::CamStart(info) => {
+            if let Some(v) = st.conns.get(&id).and_then(|c| c.info.voice) {
+                if st.perms(id, v) & P_STREAM == 0 {
+                    st.send_to(id, &S2C::Notice("You don't have permission to share video in this channel.".into()));
+                    return;
+                }
+            }
+            if let Some(c) = st.conns.get_mut(&id) {
+                c.info.camera = Some(info.clone());
+            }
+            st.broadcast(&S2C::CamStarted { id, info }, None);
+        }
+        C2S::CamStop => {
+            if let Some(c) = st.conns.get_mut(&id) {
+                c.info.camera = None;
+                c.cam_header = None;
+                c.cam_gop.clear();
+                c.cam_gop_bytes = 0;
+            }
+            st.broadcast(&S2C::CamStopped(id), None);
+        }
         C2S::ControlRequest { streamer } => {
             let ok = st.conns.get(&streamer).map(|c| c.info.stream.is_some() && c.controller.is_none()).unwrap_or(false);
             let watching = st.conns.get(&id).map(|c| c.watching.contains(&streamer)).unwrap_or(false);
@@ -1093,11 +1133,12 @@ fn handle_ctrl(st: &mut State, id: u16, msg: C2S) {
             st.broadcast(&S2C::StreamStopped(id), None);
         }
         C2S::Watch { user, on } => {
-            let (header, gop) = st.conns.get(&user).map(|c| (c.header.clone(), c.gop.clone())).unwrap_or_default();
-            if user != id {
+            let base = user & !CAM_BIT;
+            let (header, gop) = st.conns.get(&base).map(|c| if user & CAM_BIT != 0 { (c.cam_header.clone(), c.cam_gop.clone()) } else { (c.header.clone(), c.gop.clone()) }).unwrap_or_default();
+            if base != id {
                 let was = st.conns.get(&id).map(|c| c.watching.contains(&user)).unwrap_or(false);
-                if was != on {
-                    st.send_to(user, &S2C::Viewer { user: id, on });
+                if was != on && user & CAM_BIT == 0 {
+                    st.send_to(base, &S2C::Viewer { user: id, on });
                 }
             }
             if let Some(c) = st.conns.get_mut(&id) {
