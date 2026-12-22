@@ -17,13 +17,15 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 | `src/folder.rs` | Folder sharing: zip ≤100 MB, 7z above (receiver converts to zip). |
 | `src/preview.rs`, `src/gifs.rs`, `src/net.rs` | Link unfurl (OpenGraph, Fluxer rules), KLIPY GIF search, HTTP (ureq + native-tls). |
 | `src/player.rs` | In-app video player (ffmpeg → RGBA frames + f32 audio via cpal). |
-| `src/ui.rs` | App state, settings pages, tray, hotkeys, update loop. |
+| `src/ui.rs` | App state, theme engine (presets, gradients, background picture, custom palettes), shared widgets (`menu_item`, `toggle_row`, `segment`), settings pages, tray, hotkeys, update loop. |
+| `src/taskbar.rs` | Voice indicator in the **tray** icon (white idle, green talking, red muted) — background thread, `Shell_NotifyIconW(NIM_MODIFY)` on tray-icon's hidden window. Art in `icon.rs::tray_voice_rgba`. |
 | `src/ui/session_ui.rs` | Server UI: sidebar, chat, attachments, voice stage, PiP, message menu. Biggest file. |
 | `src/ui/chat.rs` | Markdown/code rendering, composer (colour emoji overlay), link cards, search box, seek bar. |
 | `src/ui/home.rs` | Left rail (home, current server, Radmin servers), People/activity, DMs. |
 | `src/ui/dialogs.rs` | Confirm, channel/permission editor, server settings, host wizard, avatar cropper, forward. |
 | `src/ui/viewers.rs` | Image viewer, video player UI (inline + big), stream pop-outs, remote-control notice. |
-| `src/ui/emoji.rs` + `assets/emoji.tsv` | Emoji index (embedded) + Twemoji sprite sheet downloaded to `data/emoji/` at runtime. |
+| `src/ui/emoji.rs` + `assets/emoji.tsv` | Emoji index (embedded) + Apple 64 px sheet (emoji-datasource-apple) downloaded to `data/emoji/apple-64.png`; each emoji is cut out, premultiplied and Lanczos-scaled to the exact pixel size it's drawn at (GPU sampling of the sheet looked rough). |
+| `assets/fonts/` | SF Pro Display Regular / Medium (= "semibold" family) / Bold (= "bold"). Segoe UI is only a fallback. |
 | `launcher/` | Tiny installer/updater (`diskurt-setup.exe` = `launcher.exe`). Win32 GDI window, no egui. |
 
 ## Install / update / release
@@ -38,6 +40,16 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
   creates GitHub release `v<version>` with setup, app zip and version.txt).
 - `build.ps1` without `-Publish` just builds `dist/`.
 
+## UI conventions (2.3)
+
+- Discord look: 72 px rail + 240 px sidebar, 48 px headers (sidebar and chat bottom lines meet), floating user
+  panel (`user_panel`) over rail + sidebar, Discord type scale in `ui::ts` (16 px messages).
+- Context menus use `menu_item` / `menu_sep` / `menu_frame` (accent hover). Settings use `toggle_row` and `segment`.
+- Faint tints (hover, mention): mix into `th().bg` with `lerp_to_gamma`; egui blends low-alpha fills much brighter
+  than expected (`from_rgba_unmultiplied` especially).
+- Inline emoji reserve a slot with `LayoutJob` leading space (`chat::emoji_slot`) so copying text stays clean.
+- Default theme is Classic Dark; `settings_rev` migrations run once in `Settings::load`.
+
 ## Testing
 
 - Server logic: build `relay/` and drive it with a protocol script (JSON frames over TCP).
@@ -45,6 +57,10 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 - Run a second app copy next to the installed one: set `DISKURT_DATA_DIR=<some folder>` (separate
   settings/server, skips the single-instance lock).
 - Don't drive the user's mouse/keyboard for UI tests without asking — it takes over their PC.
+- Screenshots without input: `DISKURT_UI_STATE=menu:4,hover:4,picker,profile:2,settings:appearance,home,dm,join:3,voice:3`
+  opens those states once the session loads; capture with `PrintWindow` (DPI-aware). Posted mouse messages don't work.
+- `diskurt --selftest-loopback out.txt` plays a quiet tone from diskurt itself and reports the captured peak
+  (≈0 = diskurt is excluded from stream sound). `--render-voice-icons <dir>` writes the tray icon frames.
 - The user's keyboard layout is Turkish Q; SendKeys typing is unreliable, use the clipboard.
 
 ## Conventions / gotchas
@@ -61,10 +77,13 @@ ported from [Fluxer](https://github.com/fluxerapp/fluxer)).
 
 ## Status (end of 2026-12-22)
 
-Published: v2.0.0, v2.1.0. Unpublished work committed locally after 2.1.0 (camera streams, markdown,
-message menu, new video player, cropper, keybinds, UAC capture recovery, many UI fixes) — not yet
-released; protocol `VERSION` is 7. Not yet verified on two PCs: webcam stream, remote control
-keyboard in games, drag-to-move users, P2P sender progress.
+Published: v2.0.0, v2.1.0, v2.3.0 (2.2 was folded into 2.3). Protocol `VERSION` is 7.
+2.3: Discord-fidelity redesign, SF Pro, Apple emoji, theme engine, tray voice indicator, fullscreen stage
+auto-hide, minimal remote-control notices, stream-sound echo guard (process loopback excludes diskurt; when it
+can't, stream sound stays off unless "Old Windows" full capture is enabled; shared sound is also ducked while
+the streamer talks, which covers mic monitoring / sidetone leaking into the capture).
+Not yet verified on two PCs: webcam stream, remote control keyboard in games, drag-to-move users, P2P sender
+progress, the echo guard on the friend's setup.
 
 Open ideas / not done: relative mouse for remote control in FPS games, message search across
 history not loaded, Klipy key must be pasted by the user (Settings → Chat & Media).

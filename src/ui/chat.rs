@@ -28,6 +28,36 @@ fn emoji_slot(fonts: &egui::text::Fonts, e: &str, font: &FontId, big: bool) -> (
     ((img + gap - adv).max(0.0), img)
 }
 
+/// A single non-wrapping line with colour emoji (reply previews and similar). Clickable.
+pub fn one_line(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) -> egui::Response {
+    let font = FontId::proportional(size);
+    let mut job = LayoutJob::default();
+    let mut emojis: Vec<(usize, String, f32, f32)> = Vec::new();
+    let mut ci = 0usize;
+    for seg in emoji::segments(text) {
+        match seg {
+            emoji::Seg::Text(t) => {
+                job.append(t, 0.0, TextFormat::simple(font.clone(), color));
+                ci += t.chars().count();
+            }
+            emoji::Seg::Emoji(e) => {
+                let (lead, img) = ui.fonts(|fo| emoji_slot(fo, e, &font, false));
+                emojis.push((ci, e.to_string(), lead, img));
+                job.append(e, lead, TextFormat::simple(font.clone(), Color32::TRANSPARENT));
+                ci += e.chars().count();
+            }
+        }
+    }
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let resp = ui.add(egui::Label::new(galley.clone()).sense(Sense::click()));
+    for (start, e, lead, img) in emojis {
+        let a = galley.pos_from_ccursor(CCursor::new(start));
+        let rect = Rect::from_center_size(resp.rect.min + Vec2::new((a.left() - lead).max(0.0) + (img + 4.0) / 2.0, a.center().y), Vec2::splat(img));
+        emoji::paint(ui, rect, &e);
+    }
+    resp
+}
+
 /// Background of code blocks and inline `code` (Discord's).
 pub fn code_bg() -> Color32 {
     if th().dark { Color32::from_rgb(0x2b, 0x2d, 0x31) } else { Color32::from_rgb(0xf2, 0xf3, 0xf5) }

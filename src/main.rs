@@ -93,6 +93,7 @@ fn main() -> eframe::Result<()> {
     // diagnostics: diskurt --render-voice-icons <dir> writes the taskbar voice icon frames as PNGs
     if args.get(1).map(|a| a == "--render-voice-icons").unwrap_or(false) {
         let dir = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| ".".into()));
+        let _ = image::save_buffer(dir.join("app-256.png"), &icon::icon_rgba(256), 256, 256, image::ColorType::Rgba8);
         for (state, steps) in [(1u8, 6u32), (2, 0), (3, 0)] {
             for step in 0..=steps {
                 for size in [32u32, 48, 256] {

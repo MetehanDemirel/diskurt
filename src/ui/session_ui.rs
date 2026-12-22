@@ -518,15 +518,18 @@ impl App {
         let mut close = None;
         for (i, (title, body, _, col)) in self.toasts.iter().enumerate() {
             let area = egui::Area::new(egui::Id::new(("toast", i))).fixed_pos(egui::pos2(screen.right() - 344.0, y)).order(egui::Order::Tooltip).show(ctx, |ui| {
-                egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(10.0).inner_margin(12.0).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
+                egui::Frame::new().fill(th().card.to_opaque()).stroke(Stroke::new(1.0_f32, th().border.to_opaque())).corner_radius(8.0).inner_margin(12.0).shadow(ctx.style().visuals.popup_shadow).show(ui, |ui| {
                     ui.set_width(306.0);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 34.0), Sense::hover());
                         ui.painter().rect_filled(r, 2.0, *col);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(semibold(title.as_str(), 13.5).color(th().strong));
-                            ui.label(RichText::new(body.as_str()).size(12.5).color(th().muted));
+                            ui.label(semibold(title.as_str(), 14.0).color(th().strong));
+                            if !body.is_empty() {
+                                let short: String = body.chars().take(70).collect();
+                                chat::one_line(ui, &short, 13.0, th().muted);
+                            }
                         });
                     });
                 });
@@ -1668,12 +1671,13 @@ impl App {
                     let cid_for_color = if m.from == 0 { (media::id_of(&m.uid) % 997) as u16 } else { m.from };
                     let name_col = user_color(cid_for_color, color).lerp_to_gamma(Color32::WHITE, 0.25);
                     let mentioned = !me_name.is_empty() && !mine && (m.text.to_lowercase().contains(&format!("@{me_name}")) || m.text.contains("@everyone") || m.text.contains("@here"));
-                    let top = ui.cursor().top();
-                    let full = ui.max_rect();
-                    let bg_idx = ui.painter().add(egui::Shape::Noop);
+                    // the gap between groups stays outside the hover / mention background
                     if !grouped {
                         ui.add_space(if compact { 6.0 } else { 14.0 });
                     }
+                    let top = ui.cursor().top() - 3.0;
+                    let full = ui.max_rect();
+                    let bg_idx = ui.painter().add(egui::Shape::Noop);
                     if let Some(rid) = m.reply_to {
                         let r = msgs.iter().find(|x| x.id == rid);
                         ui.horizontal(|ui| {
@@ -1683,7 +1687,7 @@ impl App {
                                 Some(r) => {
                                     ui.label(semibold(format!("@{}", r.name), 12.0).color(th().muted));
                                     let t: String = r.text.replace('\n', " ").chars().take(90).collect();
-                                    if ui.add(egui::Label::new(RichText::new(t).size(12.0).color(th().faint)).sense(Sense::click())).on_hover_text("Jump to message").clicked() {
+                                    if chat::one_line(ui, &t, 13.0, th().muted).on_hover_text("Jump to message").clicked() {
                                         self.jump_to = Some(rid);
                                     }
                                 }
@@ -2335,9 +2339,7 @@ impl App {
                             ui.painter().rect_filled(*r, 6.0, if sel { th().active.to_opaque() } else { th().hover.to_opaque() });
                         }
                         let tint = if sel || resp.hovered() { Color32::WHITE } else { Color32::from_gray(150) };
-                        if let Some(img) = emoji::image(ui.ctx(), ic_e) {
-                            img.tint(tint).paint_at(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)));
-                        }
+                        emoji::paint_tinted(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), ic_e, tint);
                         if resp.clicked() {
                             self.emoji_query.clear();
                             // scroll to that section's header

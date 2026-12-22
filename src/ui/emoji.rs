@@ -149,22 +149,20 @@ pub fn suggest(prefix: &str) -> Vec<(String, &'static str)> {
 
 const SHEET_URL: &str = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple@15.1.2/img/apple/sheets/64.png";
 /// 64 px images with 1 px padding on each side
-const CELL: f32 = 66.0;
+const CELL: u32 = 66;
 
 fn sheet_path() -> std::path::PathBuf {
     crate::settings::sub_dir("emoji").join("apple-64.png")
 }
 
-struct Sheet {
-    tex: egui::TextureHandle,
-    size: egui::Vec2,
-}
+/// The decoded sheet, kept on the CPU: every emoji is cut out and scaled to the exact pixel
+/// size it's drawn at (sampling the big sheet on the GPU looked rough at 20-30 px).
+static SHEET: std::sync::Mutex<Option<std::sync::Arc<image::RgbaImage>>> = std::sync::Mutex::new(None);
 
 thread_local! {
-    static SHEET: std::cell::RefCell<Option<Sheet>> = const { std::cell::RefCell::new(None) };
+    /// (emoji index, pixel size) → texture
+    static TILES: std::cell::RefCell<HashMap<(usize, u32), egui::TextureHandle>> = Default::default();
 }
-
-static SHEET_RGBA: std::sync::Mutex<Option<egui::ColorImage>> = std::sync::Mutex::new(None);
 
 /// Load (downloading the first time) the emoji sheet in the background.
 pub fn init(ctx: &egui::Context) {
@@ -184,50 +182,59 @@ pub fn init(ctx: &egui::Context) {
             let _ = std::fs::remove_file(&path);
             return;
         };
-        let img = img.to_rgba8();
-        let (w, h) = img.dimensions();
-        *SHEET_RGBA.lock().unwrap() = Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img));
+        *SHEET.lock().unwrap() = Some(std::sync::Arc::new(img.to_rgba8()));
         ctx.request_repaint();
     });
 }
 
-fn with_sheet<R>(ctx: &egui::Context, f: impl FnOnce(&Sheet) -> R) -> Option<R> {
-    SHEET.with(|s| {
-        let mut s = s.borrow_mut();
-        if s.is_none() {
-            if let Some(img) = SHEET_RGBA.lock().unwrap().take() {
-                let size = egui::vec2(img.size[0] as f32, img.size[1] as f32);
-                // mipmaps keep 64 px art crisp when drawn at 16-24 px
-                let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-                *s = Some(Sheet { tex: ctx.load_texture("emoji-sheet", img, opts), size });
-            }
+/// The emoji at `idx`, `px`×`px` pixels: premultiplied, then downscaled with Lanczos so the
+/// edges stay clean (no dark fringes from transparent pixels).
+fn tile(ctx: &egui::Context, idx: usize, px: u32) -> Option<egui::TextureHandle> {
+    if let Some(t) = TILES.with(|m| m.borrow().get(&(idx, px)).cloned()) {
+        return Some(t);
+    }
+    let sheet = SHEET.lock().unwrap().clone()?;
+    let d = &table().defs[idx];
+    let (x, y) = (d.x as u32 * CELL + 1, d.y as u32 * CELL + 1);
+    if x + 64 > sheet.width() || y + 64 > sheet.height() {
+        return None;
+    }
+    let mut cell = image::imageops::crop_imm(&*sheet, x, y, 64, 64).to_image();
+    for p in cell.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
         }
-        s.as_ref().map(f)
-    })
+    }
+    let out = if px == 64 { cell } else { image::imageops::resize(&cell, px, px, image::imageops::FilterType::Lanczos3) };
+    let img = egui::ColorImage::from_rgba_premultiplied([px as usize, px as usize], out.as_raw());
+    let t = ctx.load_texture(format!("emoji-{idx}-{px}"), img, egui::TextureOptions::LINEAR);
+    TILES.with(|m| m.borrow_mut().insert((idx, px), t.clone()));
+    Some(t)
 }
 
-/// Colour image of an emoji, sized by the caller.
-pub fn image(ctx: &egui::Context, e: &str) -> Option<egui::Image<'static>> {
+/// Paint an emoji into `rect`, tinted (white = as is); returns false if we have no image for it.
+pub fn paint_tinted(ui: &egui::Ui, rect: egui::Rect, e: &str, tint: egui::Color32) -> bool {
     let t = table();
-    let d = &t.defs[*t.by_key.get(&strip(e))?];
-    with_sheet(ctx, |s| {
-        // sample a little inside the cell so neighbours never bleed in at small mip levels
-        let inset = 1.5;
-        let min = egui::pos2((d.x as f32 * CELL + inset) / s.size.x, (d.y as f32 * CELL + inset) / s.size.y);
-        let max = egui::pos2(((d.x as f32 + 1.0) * CELL - inset) / s.size.x, ((d.y as f32 + 1.0) * CELL - inset) / s.size.y);
-        egui::Image::new((s.tex.id(), egui::vec2(32.0, 32.0))).uv(egui::Rect::from_min_max(min, max))
-    })
+    let Some(&idx) = t.by_key.get(&strip(e)) else { return false };
+    // exact physical pixels, so the texture maps 1:1 onto the screen
+    let ppp = ui.ctx().pixels_per_point();
+    let px = ((rect.width() * ppp).round() as u32).clamp(8, 64);
+    let Some(tex) = tile(ui.ctx(), idx, px) else { return false };
+    // snap to the pixel grid so it isn't resampled again (bigger than 64 px: just scale up)
+    let r = if rect.width() * ppp > 64.5 {
+        rect
+    } else {
+        let min = egui::pos2((rect.min.x * ppp).round() / ppp, (rect.min.y * ppp).round() / ppp);
+        egui::Rect::from_min_size(min, egui::Vec2::splat(px as f32 / ppp))
+    };
+    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+    true
 }
 
 /// Paint an emoji into `rect`; returns false if we have no image for it.
 pub fn paint(ui: &egui::Ui, rect: egui::Rect, e: &str) -> bool {
-    match image(ui.ctx(), e) {
-        Some(img) => {
-            img.paint_at(ui, rect);
-            true
-        }
-        None => false,
-    }
+    paint_tinted(ui, rect, e, egui::Color32::WHITE)
 }
 
 fn known(e: &str) -> bool {
