@@ -1,0 +1,226 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub nickname: String,
+    pub bind_ip: String,
+    pub host_addr: String,
+    pub port: u16,
+    pub password: String,
+
+    // ---- voice ----
+    pub input_device: String,
+    pub output_device: String,
+    pub input_gain_db: f32,
+    pub input_volume: f32,
+    pub output_volume: f32,
+    pub noise_suppression: bool,
+    /// "vad" | "ptt" | "always"
+    pub input_mode: String,
+    pub vad_threshold_db: f32,
+    pub vad_hold_ms: u32,
+    pub ptt_key: u32,
+    pub ptt_release_ms: u32,
+    pub opus_bitrate: u32,
+    pub opus_frame_ms: u32,
+    pub opus_fec: bool,
+    pub opus_loss_perc: u8,
+    pub jitter_target_ms: u32,
+    pub jitter_max_ms: u32,
+    pub user_volumes: HashMap<String, f32>,
+    pub stream_volumes: HashMap<String, f32>,
+    pub agc: bool,
+    pub agc_target_db: f32,
+    pub mute_key: u32,
+    pub deafen_key: u32,
+
+    // ---- profile / appearance / notifications ----
+    pub color: u32,
+    pub status: String,
+    pub about: String,
+    pub ui_scale: f32,
+    pub compact: bool,
+    pub clock24: bool,
+    pub relative_time: bool,
+    pub sfx_volume: f32,
+    pub sfx_voice: bool,
+    pub sfx_message: bool,
+    pub sfx_mention: bool,
+    pub sfx_mute: bool,
+    pub presence: u8,
+    /// "all" | "mentions" | "none"
+    pub notify_mode: String,
+    pub flash_taskbar: bool,
+    pub show_members: bool,
+    pub show_dev: bool,
+    pub theme: String,
+    pub accent: u32,
+    pub text_scale: f32,
+    pub high_contrast: bool,
+    pub reduce_motion: bool,
+    pub custom_titlebar: bool,
+    pub pip_pos: Option<(f32, f32)>,
+
+    // ---- startup / tray ----
+    pub close_to_tray: bool,
+    pub autostart: bool,
+    pub auto_host: bool,
+    pub auto_join: bool,
+
+    // ---- screen share ----
+    pub encoder: String,
+    /// "ddagrab" | "gdigrab"
+    pub capture: String,
+    pub monitor: u32,
+    /// 0 = native, otherwise output height
+    pub out_height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    /// "cbr" | "vbr" | "cq"
+    pub rate_control: String,
+    pub cq: u32,
+    pub preset: String,
+    pub gop_seconds: f32,
+    pub vbv_ms: u32,
+    pub draw_mouse: bool,
+    pub share_audio: bool,
+    pub stream_audio_kbps: u32,
+
+    // ---- developer ----
+    pub ffmpeg_path: String,
+    pub ffmpeg_loglevel: String,
+    pub extra_encoder_args: String,
+    pub custom_encoder_cmd: String,
+    /// "auto" | "cuda" | "d3d11va" | "dxva2" | "none"
+    pub decoder_hwaccel: String,
+    pub extra_decoder_args: String,
+    pub video_queue_frames: usize,
+    pub tcp_nodelay: bool,
+    pub file_port: u16,
+    pub show_stats: bool,
+    pub high_priority: bool,
+    pub firewall_path: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            nickname: std::env::var("USERNAME").unwrap_or_else(|_| "user".into()),
+            bind_ip: String::new(),
+            host_addr: String::new(),
+            port: 47800,
+            password: String::new(),
+
+            input_device: String::new(),
+            output_device: String::new(),
+            input_gain_db: 0.0,
+            input_volume: 1.0,
+            output_volume: 1.0,
+            noise_suppression: true,
+            input_mode: "vad".into(),
+            vad_threshold_db: -50.0,
+            vad_hold_ms: 350,
+            ptt_key: 0x56, // V
+            ptt_release_ms: 200,
+            opus_bitrate: 64_000,
+            opus_frame_ms: 10,
+            opus_fec: true,
+            opus_loss_perc: 5,
+            jitter_target_ms: 40,
+            jitter_max_ms: 160,
+            user_volumes: HashMap::new(),
+            stream_volumes: HashMap::new(),
+            agc: false,
+            agc_target_db: -20.0,
+            mute_key: 0,
+            deafen_key: 0,
+
+            color: 0,
+            status: String::new(),
+            about: String::new(),
+            ui_scale: 1.0,
+            compact: false,
+            clock24: true,
+            relative_time: true,
+            sfx_volume: 0.5,
+            sfx_voice: true,
+            sfx_message: false,
+            sfx_mention: true,
+            sfx_mute: true,
+            presence: 0,
+            notify_mode: "all".into(),
+            flash_taskbar: true,
+            show_members: true,
+            show_dev: false,
+            theme: "midnight".into(),
+            accent: 0,
+            text_scale: 1.0,
+            high_contrast: false,
+            reduce_motion: false,
+            custom_titlebar: true,
+            pip_pos: None,
+
+            close_to_tray: true,
+            autostart: false,
+            auto_host: false,
+            auto_join: false,
+
+            encoder: "hevc_nvenc".into(),
+            capture: "ddagrab".into(),
+            monitor: 0,
+            out_height: 1080,
+            fps: 60,
+            bitrate_kbps: 2_800,
+            rate_control: "cbr".into(),
+            cq: 23,
+            preset: "p5".into(),
+            gop_seconds: 2.0,
+            vbv_ms: 150,
+            draw_mouse: true,
+            share_audio: false,
+            stream_audio_kbps: 128,
+
+            ffmpeg_path: String::new(),
+            ffmpeg_loglevel: "error".into(),
+            extra_encoder_args: String::new(),
+            custom_encoder_cmd: String::new(),
+            decoder_hwaccel: "auto".into(),
+            extra_decoder_args: String::new(),
+            video_queue_frames: 30,
+            tcp_nodelay: true,
+            file_port: 47801,
+            show_stats: true,
+            high_priority: true,
+            firewall_path: String::new(),
+        }
+    }
+}
+
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn path() -> PathBuf {
+    exe_dir().join("diskurt-settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        std::fs::read(path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Ok(b) = serde_json::to_vec_pretty(self) {
+            let _ = std::fs::write(path(), b);
+        }
+    }
+}

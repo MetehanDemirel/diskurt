@@ -1,0 +1,85 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod client;
+mod discovery;
+mod files;
+mod firewall;
+mod icon;
+mod loopback;
+mod proto;
+mod server;
+mod settings;
+mod ui;
+mod video;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Returns false if another instance is already running (and brings it to the front).
+fn single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW};
+    unsafe {
+        let name = wide("Local\\diskurt-single-instance");
+        CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let title = wide("diskurt");
+            let h = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !h.is_null() {
+                ShowWindow(h, SW_SHOW);
+                ShowWindow(h, SW_RESTORE);
+                SetForegroundWindow(h);
+            }
+            return false;
+        }
+    }
+    true
+}
+
+fn main() -> eframe::Result<()> {
+    // diagnostics: diskurt --selftest-loopback <out.txt> checks system-audio capture without diskurt
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--selftest-loopback").unwrap_or(false) {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let st = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            st.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let mut n = 0usize;
+        let r = loopback::capture_excluding_self(stop, |d| n += d.len() / 2);
+        let _ = std::fs::write(args.get(2).cloned().unwrap_or_else(|| "selftest.txt".into()), format!("{r:?} frames={n}"));
+        return Ok(());
+    }
+    if !single_instance() {
+        return Ok(());
+    }
+    let s = settings::Settings::load();
+    let start_hidden = std::env::args().any(|a| a == "--tray");
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+        if s.high_priority {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS};
+            SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+        }
+    }
+    let icon = egui::IconData { rgba: icon::icon_rgba(256), width: 256, height: 256 };
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("diskurt")
+            .with_app_id("diskurt")
+            .with_icon(std::sync::Arc::new(icon))
+            .with_inner_size([1360.0, 820.0])
+            .with_min_inner_size([900.0, 540.0])
+            .with_visible(!start_hidden)
+            .with_decorations(!s.custom_titlebar)
+            .with_resizable(true),
+        vsync: true,
+        hardware_acceleration: eframe::HardwareAcceleration::Required,
+        ..Default::default()
+    };
+    eframe::run_native("diskurt", opts, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, s, start_hidden)))))
+}
