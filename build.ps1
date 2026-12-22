@@ -23,8 +23,9 @@ Copy-Item "target-dev\release\launcher.exe" "$dist\diskurt-setup.exe"
 Write-Host "Built diskurt $version in .\dist"
 
 if ($Publish) {
+    $ErrorActionPreference = "Continue"
     # ffmpeg lives in its own pre-release (tag "ffmpeg") so it's uploaded only once
-    gh release view ffmpeg *> $null
+    gh release view ffmpeg 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         $tmp = Join-Path $env:TEMP "diskurt-ffmpeg"
         New-Item -ItemType Directory -Force $tmp | Out-Null
