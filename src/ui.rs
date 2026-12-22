@@ -656,7 +656,6 @@ pub struct App {
     gif_url: Option<String>,
     gif_search: Arc<parking_lot::Mutex<crate::gifs::Search>>,
     gif_query: String,
-    emoji_cat: usize,
     emoji_query: String,
     peer: Arc<crate::peer::PeerService>,
     mode: home::Mode,
@@ -695,7 +694,6 @@ pub struct App {
     dm_pending: Vec<std::path::PathBuf>,
     drag_channel: Option<u32>,
     drag_user: Option<u16>,
-    chat_at_bottom: bool,
     scroll_bottom: bool,
     seen_count: usize,
     msg_menu: Option<(u64, egui::Pos2)>,
@@ -884,7 +882,6 @@ impl App {
             gif_url: None,
             gif_search: Default::default(),
             gif_query: String::new(),
-            emoji_cat: 0,
             emoji_query: String::new(),
             peer,
             mode: home::Mode::Lobby,
@@ -919,7 +916,6 @@ impl App {
             dm_pending: Vec::new(),
             drag_channel: None,
             drag_user: None,
-            chat_at_bottom: true,
             scroll_bottom: false,
             seen_count: 0,
             msg_menu: None,
@@ -1525,8 +1521,8 @@ impl App {
         });
         card(ui, |ui| {
             section(ui, "VOICE PROCESSING");
-            ui.checkbox(&mut s.noise_suppression, "Noise suppression — removes fans, keyboard, background hum");
-            ui.checkbox(&mut s.agc, "Automatic gain — evens out how loud you sound");
+            toggle_row(ui, &mut s.noise_suppression, "Noise suppression", "Removes fans, keyboard clicks and background hum");
+            toggle_row(ui, &mut s.agc, "Automatic gain", "Evens out how loud you sound");
             if s.agc {
                 if let Some(sh) = &shared {
                     ui.label(RichText::new(format!("current boost {:+.1} dB", f32::from_bits(sh.agc_gain_db.load(Ordering::Relaxed)))).small().color(th().faint));
@@ -1648,23 +1644,21 @@ impl App {
                     }
                 });
                 ui.end_row();
-                ui.label("Show cursor");
-                ui.checkbox(&mut s.draw_mouse, "");
-                ui.end_row();
-                ui.label("Share sound");
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut s.share_audio, "Stream what your PC plays (diskurt's own voice chat is left out)");
-                    if s.share_audio {
-                        ui.horizontal(|ui| {
-                            for k in [96u32, 128, 256] {
-                                ui.selectable_value(&mut s.stream_audio_kbps, k, format!("{k} kbps"));
-                            }
-                        });
-                        ui.checkbox(&mut s.duck_stream_audio, "Lower PC sound while I talk (stops viewers hearing your voice twice)");
+            });
+            ui.add_space(6.0);
+            toggle_row(ui, &mut s.draw_mouse, "Show cursor", "Viewers see your mouse pointer");
+            toggle_row(ui, &mut s.share_audio, "Share PC sound", "What your PC plays; diskurt's own voice chat is left out");
+            if s.share_audio {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sound quality").color(th().muted));
+                    for k in [96u32, 128, 256] {
+                        if segment(ui, &format!("{k} kbps"), s.stream_audio_kbps == k).clicked() {
+                            s.stream_audio_kbps = k;
+                        }
                     }
                 });
-                ui.end_row();
-            });
+                toggle_row(ui, &mut s.duck_stream_audio, "Lower PC sound while I talk", "Stops viewers hearing your voice twice");
+            }
             ui.label(RichText::new("HEVC gives the best picture per Mbps — ideal for Radmin. Changes apply next time you go live.").small().color(th().faint));
         });
         if show_dev {
@@ -2008,7 +2002,7 @@ impl App {
                 ui.radio_value(&mut s.notify_mode, "mentions".into(), "Only @mentions");
                 ui.radio_value(&mut s.notify_mode, "none".into(), "Nothing");
             });
-            ui.checkbox(&mut s.flash_taskbar, "Flash the taskbar when diskurt is in the background");
+            toggle_row(ui, &mut s.flash_taskbar, "Flash the taskbar", "When a message arrives while diskurt is in the background");
         });
         card(ui, |ui| {
             section(ui, "SOUNDS");
@@ -2016,12 +2010,16 @@ impl App {
             ui.add_space(6.0);
             let row = |ui: &mut egui::Ui, v: &mut bool, label: &str, sfx: audio::Sfx| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(v, label);
-                    if let Some(sh) = &shared {
-                        if ui.small_button("▶ test").clicked() {
-                            sh.play(sfx);
+                    ui.set_min_height(34.0);
+                    ui.label(RichText::new(label).size(15.0).color(th().strong));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        toggle(ui, v);
+                        if let Some(sh) = &shared {
+                            if ui.add(egui::Button::new(RichText::new(format!("{}  Test", ic::PLAY)).family(FontFamily::Name("icons".into())).size(12.5)).fill(th().active)).clicked() {
+                                sh.play(sfx);
+                            }
                         }
-                    }
+                    });
                 });
             };
             row(ui, &mut s.sfx_voice, "Someone joins / leaves your voice channel, or goes live", audio::Sfx::Join);
@@ -2038,10 +2036,10 @@ impl App {
         let s = &mut self.s;
         card(ui, |ui| {
             section(ui, "LINKS & MEDIA");
-            ui.checkbox(&mut s.link_previews, "Show link previews (pictures, videos and page cards under links)");
+            toggle_row(ui, &mut s.link_previews, "Link previews", "Pictures, videos and page cards under links");
             ui.label(RichText::new("Previews are fetched by your own PC when a link appears.").small().color(th().faint));
             ui.add_space(6.0);
-            ui.checkbox(&mut s.pause_own_preview, "Pause my own stream preview while diskurt is in the background (saves GPU/CPU)");
+            toggle_row(ui, &mut s.pause_own_preview, "Pause my own stream preview in the background", "Saves GPU and CPU; viewers still see your stream");
         });
         card(ui, |ui| {
             section(ui, "GIF SEARCH (KLIPY)");
@@ -2273,16 +2271,16 @@ impl App {
         });
         card(ui, |ui| {
             section(ui, "STARTUP & BACKGROUND");
-            ui.checkbox(&mut self.s.close_to_tray, "Closing the window keeps diskurt running in the tray (tray icon → Quit to exit)");
+            toggle_row(ui, &mut self.s.close_to_tray, "Minimize to tray", "Closing the window keeps diskurt running in the tray (tray icon → Quit to exit)");
             let before = self.s.autostart;
-            ui.checkbox(&mut self.s.autostart, "Start with Windows (in the tray)");
+            toggle_row(ui, &mut self.s.autostart, "Start with Windows", "Opens quietly in the tray");
             if before != self.s.autostart {
                 autostart_set(self.s.autostart);
             }
-            ui.checkbox(&mut self.s.auto_host, "Start hosting automatically when diskurt starts");
+            toggle_row(ui, &mut self.s.auto_host, "Host automatically", "Start your server when diskurt starts");
             ui.add_enabled_ui(!self.s.auto_host, |ui| {
                 let last = if self.s.host_addr.is_empty() { "none yet".to_string() } else { self.s.host_addr.clone() };
-                ui.checkbox(&mut self.s.auto_join, format!("Join the last host automatically ({last})"));
+                toggle_row(ui, &mut self.s.auto_join, "Join automatically", &format!("Rejoin the last host on start ({last})"));
             });
             ui.label(RichText::new("Host once: tick \"Start with Windows\" + \"Start hosting\" and your server is always up in the background — friends just join your IP.").small().color(th().faint));
         });

@@ -98,11 +98,6 @@ pub fn search(q: &str) -> Vec<&'static Def> {
     starts
 }
 
-pub fn name_of(e: &str) -> Option<&'static str> {
-    let t = table();
-    t.by_key.get(&strip(e)).map(|i| t.defs[*i].names[0].as_str())
-}
-
 /// Replace :shortcodes: (and a few classic emoticons as whole words) with emoji.
 pub fn replace_shortcodes(s: &str) -> String {
     let t = table();

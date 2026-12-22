@@ -304,9 +304,14 @@ fn pin_ffmpeg_to_display_gpu(s: &Settings) {
 pub struct Streamer {
     child: Arc<Mutex<Option<Child>>>,
     stopped: Arc<std::sync::atomic::AtomicBool>,
+    // encoder diagnostics, kept for the developer stats
+    #[allow(dead_code)]
     pub log: Arc<Mutex<Vec<String>>>,
+    #[allow(dead_code)]
     pub started: Instant,
+    #[allow(dead_code)]
     pub bytes: Arc<AtomicU64>,
+    #[allow(dead_code)]
     pub frames: Arc<AtomicU64>,
 }
 

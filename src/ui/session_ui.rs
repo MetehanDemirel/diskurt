@@ -18,7 +18,7 @@ enum Act {
     JoinVoice(Option<u32>),
     Watch(u16, bool),
     Download(crate::proto::FileMeta),
-    Attach(u32),
+    Attach,
     ToggleMute,
     ToggleDeafen,
     Stream,
@@ -141,6 +141,10 @@ pub fn register_avatar(ctx: &egui::Context, id: u16, name: &str, b64: Option<&st
             }
         }
     });
+}
+
+pub fn banner_texture(ctx: &egui::Context, b64: &str) -> Option<egui::TextureHandle> {
+    banner_tex(ctx, b64)
 }
 
 fn banner_tex(ctx: &egui::Context, b64: &str) -> Option<egui::TextureHandle> {
@@ -715,7 +719,7 @@ impl App {
                     let path = crate::files::cache_path(f.id, &f.name);
                     c.files.download(f.addr, f.id, f.name, f.size, path);
                 }
-                Act::Attach(_) => {
+                Act::Attach => {
                     let _ = &settings;
                     if let Some(list) = rfd::FileDialog::new().pick_files() {
                         self.pending.extend(list);
@@ -1076,6 +1080,8 @@ impl App {
                             });
                         });
                         ui.add_space(8.0);
+                        // a clear gap so they read as two buttons
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         ui.columns(2, |cols| {
                             let big = |ui: &mut egui::Ui, glyph: &str, on: bool, tip: &str, enabled: bool| -> bool {
                                 let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), if enabled { Sense::click() } else { Sense::hover() });
@@ -1999,7 +2005,7 @@ impl App {
                     egui::popup_above_or_below_widget(ui, pid, &plus, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                         ui.set_min_width(220.0);
                         if menu_item(ui, ic::FILE, "Upload a File", th().text) {
-                            acts.push(Act::Attach(cid));
+                            acts.push(Act::Attach);
                         }
                         if menu_item(ui, ic::FOLDER, "Upload a Folder", th().text) {
                             if let Some(dir) = rfd::FileDialog::new().pick_folder() {

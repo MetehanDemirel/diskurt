@@ -121,24 +121,6 @@ pub const TEMPLATES: &[(&str, &str, &[(&str, bool)])] = &[
     ("Minimal", "One text and one voice channel", &[("general", false), ("Voice", true)]),
 ];
 
-/// Pick an image, center-crop it to `w`×`h` and return it base64 (JPEG for banners, PNG otherwise).
-pub fn pick_image(w: u32, h: u32, jpeg: bool) -> Option<String> {
-    let p = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()?;
-    let img = image::open(p).ok()?;
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let k = (iw / w as f32).min(ih / h as f32);
-    let (cw, ch) = ((w as f32 * k) as u32, (h as f32 * k) as u32);
-    let img = img.crop_imm((img.width() - cw) / 2, (img.height() - ch) / 2, cw, ch).resize_exact(w, h, image::imageops::FilterType::Lanczos3);
-    let mut buf = std::io::Cursor::new(Vec::new());
-    if jpeg {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 82).encode_image(&img.to_rgb8()).ok()?;
-    } else {
-        img.write_to(&mut buf, image::ImageFormat::Png).ok()?;
-    }
-    use base64::Engine;
-    Some(base64::engine::general_purpose::STANDARD.encode(buf.into_inner()))
-}
-
 /// Pick an image and turn it into a 128×128 PNG (center crop), base64.
 pub fn pick_icon() -> Option<String> {
     let p = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]).pick_file()?;
@@ -412,7 +394,7 @@ impl App {
         let mut save = false;
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut delete = false;
-        let mut mv: Option<bool> = None;
+        let mv: Option<bool> = None;
         egui::Window::new(format!("{} {}", if ed.voice { "🔊" } else { "#" }, ed.name)).id(egui::Id::new("chan-edit")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
             ui.set_width(600.0);
             ui.set_max_height(520.0);

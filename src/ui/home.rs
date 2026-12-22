@@ -362,17 +362,83 @@ impl App {
         let mut view_img: Option<(std::path::PathBuf, String)> = None;
         let mut play: Option<(std::path::PathBuf, String)> = None;
         let mut retry = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 10, top: 10, bottom: 10 }).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                    session_ui::draw_avatar(ui.painter(), r.center(), 26.0, info.id, info.color, &info.name, false, Some(if c.online { GREEN } else { Color32::from_gray(110) }), th().bg);
-                    ui.label(semibold(&c.profile.name, 15.5).color(th().strong));
-                    ui.label(RichText::new(if c.online { "·  online".to_string() } else { format!("·  offline, last seen {} — messages are delivered when you're both online", ago(c.last_seen)) }).size(12.0).color(th().faint));
+        if self.s.show_members {
+            // Discord's DM profile panel
+            egui::SidePanel::right("dm-profile").exact_width(340.0).resizable(false).frame(egui::Frame::new().fill(th().panel)).show_separator_line(false).show(ctx, |ui| {
+                let w = ui.available_width();
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (banner, _) = ui.allocate_exact_size(Vec2::new(w, 120.0), Sense::hover());
+                ui.painter().rect_filled(banner, 0.0, user_color(info.id, info.color).gamma_multiply(0.75));
+                if let Some(b) = c.profile.banner.as_deref() {
+                    if let Some(t) = session_ui::banner_texture(ctx, b) {
+                        session_ui::paint_tex(ui.painter(), banner, t.id(), egui::CornerRadius::ZERO);
+                    }
+                }
+                let ac = banner.left_bottom() + Vec2::new(16.0 + 46.0, 0.0);
+                ui.painter().circle_filled(ac, 48.0, th().panel.to_opaque());
+                session_ui::draw_avatar(ui.painter(), ac, 84.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().panel.to_opaque());
+                ui.add_space(52.0);
+                egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 16 }).show(ui, |ui| {
+                    ui.set_width(w - 32.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(bold(&c.profile.name, 20.0).color(th().strong));
+                    if !c.profile.status.is_empty() {
+                        ui.label(RichText::new(&c.profile.status).size(14.0).color(th().text));
+                    }
+                    let block = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.add_space(12.0);
+                        egui::Frame::new().fill(th().bg.to_opaque().lerp_to_gamma(th().panel.to_opaque(), 0.5)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            add(ui);
+                        });
+                    };
+                    if !c.profile.about.is_empty() {
+                        block(ui, &mut |ui| {
+                            ui.label(bold("About Me", 12.0).color(th().strong));
+                            ui.label(RichText::new(&c.profile.about).size(14.0).color(th().text));
+                        });
+                    }
+                    block(ui, &mut |ui| {
+                        ui.label(bold(if c.online { "Online" } else { "Last Seen" }, 12.0).color(th().strong));
+                        ui.label(RichText::new(if c.online { "Messages go straight to their PC".to_string() } else { format!("{} — messages arrive when you're both online", ago(c.last_seen)) }).size(14.0).color(th().text));
+                    });
+                    if !c.servers.is_empty() {
+                        block(ui, &mut |ui| {
+                            ui.label(bold(format!("Mutual Servers — {}", c.servers.len()), 12.0).color(th().strong));
+                            for s in &c.servers {
+                                ui.horizontal(|ui| {
+                                    ui.label(icon(ic::HASH, 14.0).color(th().faint));
+                                    ui.label(RichText::new(s).size(14.0).color(th().text));
+                                });
+                            }
+                        });
+                    }
                 });
             });
-            ui.add(egui::Separator::default().spacing(0.0));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
+            let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
+            ui.painter().line_segment([hr.left_bottom(), hr.right_bottom()], Stroke::new(1.0_f32, th().dock));
+            let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(hr.min + Vec2::new(16.0, 0.0), hr.max - Vec2::new(8.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            {
+                let ui = &mut hui;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                session_ui::draw_avatar(ui.painter(), r.center(), 24.0, info.id, info.color, &info.name, false, Some(if c.online { session_ui::presence_color(c.profile.presence) } else { Color32::from_gray(110) }), th().bg.to_opaque());
+                ui.label(bold(&c.profile.name, ts::HEADER).color(th().strong));
+                if !c.profile.status.is_empty() && c.online {
+                    ui.label(RichText::new(&c.profile.status).size(13.5).color(th().muted));
+                } else if !c.online {
+                    ui.label(RichText::new(format!("offline · seen {}", ago(c.last_seen))).size(13.5).color(th().faint));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tip = if self.s.show_members { "Hide User Profile" } else { "Show User Profile" };
+                    if icon_btn(ui, ic::USER, if self.s.show_members { th().strong } else { th().muted }, tip).clicked() {
+                        self.s.show_members = !self.s.show_members;
+                    }
+                });
+            }
             let composer_h = 78.0;
             egui::ScrollArea::vertical().drag_to_scroll(false).max_height(ui.available_height() - composer_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                 ui.add_space(16.0);
@@ -446,7 +512,7 @@ impl App {
                                             });
                                         });
                                         ui.horizontal(|ui| {
-                                            if kind == "video" && ui.button("▶ Play").clicked() {
+                                            if kind == "video" && ui.button(RichText::new(format!("{}  Play", ic::PLAY)).family(FontFamily::Name("icons".into()))).clicked() {
                                                 play = Some((f.path.clone(), f.name.clone()));
                                             }
                                             if ui.button("Open").clicked() {
@@ -498,7 +564,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             for (i, p) in self.dm_pending.iter().enumerate() {
                                 let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                if ui.button(format!("📎 {n}  ✕")).on_hover_text("Click to remove").clicked() {
+                                if ui.button(RichText::new(format!("{}  {n}  {}", ic::PAPERCLIP, ic::X)).family(FontFamily::Name("icons".into()))).on_hover_text("Click to remove").clicked() {
                                     remove = Some(i);
                                 }
                             }
@@ -509,14 +575,31 @@ impl App {
                         self.dm_pending.remove(i);
                     }
                 }
-                egui::Frame::new().fill(th().card).stroke(Stroke::new(1.0_f32, th().border)).corner_radius(8.0).inner_margin(egui::Margin { left: 8, right: 8, top: 7, bottom: 7 }).show(ui, |ui| {
+                egui::Frame::new().fill(th().card.to_opaque().lerp_to_gamma(th().bg.to_opaque(), 0.25)).corner_radius(8.0).inner_margin(egui::Margin { left: 6, right: 8, top: 5, bottom: 5 }).show(ui, |ui| {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if icon_btn(ui, ic::PAPERCLIP, th().muted, "Send a file (up to 50 MB)").clicked() {
-                            if let Some(list) = rfd::FileDialog::new().pick_files() {
-                                self.dm_pending.extend(list);
-                            }
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let plus = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click()).1.on_hover_text("Upload");
+                        let pc = plus.rect.center();
+                        ui.painter().circle_filled(pc, 11.0, if plus.hovered() { th().strong } else { th().muted });
+                        ui.painter().text(pc, Align2::CENTER_CENTER, ic::PLUS, icon_font(15.0), th().card.to_opaque());
+                        let pid = egui::Id::new("dm-plus");
+                        if plus.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(pid));
                         }
-                        let w = ui.available_width() - 86.0;
+                        egui::popup_above_or_below_widget(ui, pid, &plus, egui::AboveOrBelow::Above, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                            ui.set_min_width(220.0);
+                            if menu_item(ui, ic::FILE, "Upload a File", th().text) {
+                                if let Some(list) = rfd::FileDialog::new().pick_files() {
+                                    self.dm_pending.extend(list);
+                                }
+                            }
+                            if menu_item(ui, ic::FOLDER, "Upload a Folder", th().text) {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.dm_pending.push(dir);
+                                }
+                            }
+                        });
+                        let w = ui.available_width() - 44.0;
                         let (r, enter) = chat::composer_edit(ui, egui::Id::new("dm-composer"), &mut self.dm_input, &format!("Message @{}", c.profile.name), w);
                         if self.focus_composer {
                             r.request_focus();
@@ -529,12 +612,9 @@ impl App {
                             self.emoji_open = if open { None } else { Some(emoji::Target::Dm) };
                         }
                         if open {
-                            if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-360.0, -440.0)) {
+                            if let Some(e) = self.emoji_picker(ui.ctx(), er.rect.right_top() + Vec2::new(-440.0, -460.0)) {
                                 self.dm_input.push_str(&e);
                             }
-                        }
-                        if icon_btn(ui, ic::SEND, if self.dm_input.trim().is_empty() { th().faint } else { th().accent }, "Send (Enter)").clicked() {
-                            send = true;
                         }
                     });
                 });

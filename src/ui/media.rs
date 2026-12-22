@@ -15,6 +15,7 @@ pub enum Decoded {
     Failed(String),
 }
 
+#[allow(dead_code)] // Failed keeps its error text for debugging
 pub enum Media {
     Loading(Arc<Mutex<Option<Decoded>>>),
     Image { frames: Vec<(egui::TextureHandle, u32)>, size: [usize; 2], start: Instant, total_ms: u32 },
