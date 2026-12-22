@@ -13,6 +13,7 @@ mod dialogs;
 mod emoji;
 mod home;
 mod media;
+mod search;
 mod session_ui;
 mod viewers;
 use dialogs::Confirm;
@@ -534,6 +535,7 @@ enum Tab {
     Appearance,
     Notifications,
     Keybinds,
+    Camera,
     Network,
     Chat,
     Dev,
@@ -762,6 +764,9 @@ pub struct App {
     msg_menu: Option<(u64, egui::Pos2)>,
     /// background picture texture, by path
     bg_tex: Option<(String, Option<egui::TextureHandle>)>,
+    /// webcam preview on the Camera settings page (and its texture)
+    cam_preview: Option<crate::campreview::CamPreview>,
+    cam_tex: Option<(u64, egui::TextureHandle)>,
     /// my voice channel last frame, to notice leaving / switching rooms
     last_voice: Option<u32>,
     /// when I started watching each stream (room changes need a moment to arrive)
@@ -991,6 +996,8 @@ impl App {
             msg_menu: None,
             bg_tex: None,
             last_voice: None,
+            cam_preview: None,
+            cam_tex: None,
             watch_started: HashMap::new(),
             ui_state: std::env::var("DISKURT_UI_STATE").ok().filter(|v| !v.is_empty()),
             ui_state_hover: None,
@@ -1385,6 +1392,7 @@ impl App {
             ui.label(semibold("USER SETTINGS", 11.0).color(th().faint));
             item(ui, Tab::Profile, ic::USER, "My Profile");
             item(ui, Tab::Voice, ic::MIC, "Voice & Audio");
+            item(ui, Tab::Camera, ic::VIDEO, "Camera");
             item(ui, Tab::Keybinds, ic::KEYBOARD, "Keybinds");
             item(ui, Tab::Notifications, ic::BELL, "Notifications");
             item(ui, Tab::Chat, ic::SMILE, "Chat & Media");
@@ -1406,6 +1414,7 @@ impl App {
                     Tab::Appearance => "Appearance",
                     Tab::Notifications => "Notifications",
                     Tab::Keybinds => "Keybinds",
+                    Tab::Camera => "Camera",
                     Tab::Network => "Connection & Startup",
                     Tab::Chat => "Chat & Media",
                     Tab::Dev => "Developer",
@@ -1430,6 +1439,7 @@ impl App {
                     Tab::Appearance => self.tab_appearance(ui),
                     Tab::Notifications => self.tab_notifications(ui),
                     Tab::Keybinds => self.tab_keybinds(ui),
+                    Tab::Camera => self.tab_camera(ui),
                     Tab::Network => self.tab_network(ui),
                     Tab::Chat => self.tab_chat(ui),
                     Tab::Dev => self.tab_dev(ui),
@@ -1734,38 +1744,6 @@ impl App {
                 toggle_row(ui, &mut s.duck_stream_audio, "Lower PC sound while I talk", "Stops viewers hearing your voice twice");
             }
             ui.label(RichText::new("HEVC gives the best picture per Mbps — ideal for Radmin. Changes apply next time you go live.").small().color(th().faint));
-        });
-        card(ui, |ui| {
-            section(ui, "CAMERA");
-            let mut enabled = !s.camera_disabled;
-            if toggle_row(ui, &mut enabled, "Camera", "Off works like mute: nothing can turn your webcam on").changed() {
-                s.camera_disabled = !enabled;
-            }
-            if enabled {
-                let cams: Vec<String> = match ui.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))) {
-                    Some(c) => c,
-                    None => {
-                        let c = video::list_cameras(s);
-                        ui.data_mut(|d| d.insert_temp(egui::Id::new("cams"), c.clone()));
-                        c
-                    }
-                };
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Webcam").color(th().muted));
-                    let shown = if s.camera.is_empty() { cams.first().cloned().unwrap_or_else(|| "No webcam found".into()) } else { s.camera.clone() };
-                    egui::ComboBox::from_id_salt("cam-pick").width(340.0).selected_text(shown).show_ui(ui, |ui| {
-                        for c in &cams {
-                            ui.selectable_value(&mut s.camera, c.clone(), c);
-                        }
-                    });
-                    if ui.button("Refresh").clicked() {
-                        ui.data_mut(|d| d.remove::<Vec<String>>(egui::Id::new("cams")));
-                    }
-                });
-                toggle_row(ui, &mut s.camera_mirror, "Mirror", "Flip the picture horizontally, for everyone watching");
-                ui.label(RichText::new("Changes apply the next time you turn the camera on.").small().color(th().faint));
-            }
         });
         if show_dev {
             card(ui, |ui| {
@@ -2394,6 +2372,136 @@ impl App {
             });
             ui.label(RichText::new("Host once: tick \"Start with Windows\" + \"Start hosting\" and your server is always up in the background — friends just join your IP.").small().color(th().faint));
         });
+        card(ui, |ui| {
+            section(ui, "DELETE DATA");
+            // each button asks twice: first click arms it for a few seconds
+            let armed_key = egui::Id::new("delete-armed");
+            let armed: Option<(u8, Instant)> = ui.data(|d| d.get_temp(armed_key)).filter(|(_, t): &(u8, Instant)| t.elapsed().as_secs_f32() < 4.0);
+            let hosting = self.server.is_some();
+            let row = |ui: &mut egui::Ui, which: u8, title: &str, desc: &str, enabled: bool| -> bool {
+                let mut go = false;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(44.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(title).size(15.0).color(th().strong));
+                        ui.label(RichText::new(desc).size(12.5).color(th().faint));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let sure = armed.map(|a| a.0) == Some(which);
+                        let b = egui::Button::new(semibold(if sure { "Click again to delete" } else { "Delete" }, 14.0).color(Color32::WHITE)).fill(if sure { RED } else { RED.gamma_multiply(0.7) }).corner_radius(4.0).min_size(Vec2::new(0.0, 32.0));
+                        let r = ui.add_enabled(enabled, b).on_disabled_hover_text("Close your server first (server menu → Close Server)");
+                        if r.clicked() {
+                            if sure {
+                                go = true;
+                            } else {
+                                ui.data_mut(|d| d.insert_temp(armed_key, (which, Instant::now())));
+                            }
+                        }
+                    });
+                });
+                go
+            };
+            if row(ui, 1, "Delete server data", "Your hosted server's channels, messages, roles and files", !hosting) {
+                let _ = std::fs::remove_dir_all(crate::settings::sub_dir("server"));
+                ui.data_mut(|d| d.remove::<(u8, Instant)>(armed_key));
+                self.toast("Server data deleted", "Hosting again starts a fresh server.", th().accent);
+            }
+            if row(ui, 2, "Delete all data", "Everything: settings, profile, people, DMs, server, downloads. diskurt restarts fresh.", true) {
+                self.leave();
+                self.peer.shutdown();
+                let dir = crate::settings::data_dir();
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+                    }
+                }
+                // start over through the launcher (or this exe when not installed), then quit
+                // without saving anything back
+                use std::os::windows::process::CommandExt;
+                let launcher = crate::settings::install_dir().join("launcher.exe");
+                let exe = if launcher.exists() { launcher } else { std::env::current_exe().unwrap_or_default() };
+                let _ = std::process::Command::new(exe).creation_flags(0x0800_0000).spawn();
+                std::process::exit(0);
+            }
+        });
+    }
+
+    fn tab_camera(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.s;
+        card(ui, |ui| {
+            section(ui, "CAMERA");
+            let mut enabled = !s.camera_disabled;
+            if toggle_row(ui, &mut enabled, "Camera", "Off works like mute: nothing can turn your webcam on").changed() {
+                s.camera_disabled = !enabled;
+            }
+            if enabled {
+                // live preview (only on this page, nothing is sent)
+                let chosen = if s.camera.is_empty() { ui.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))).and_then(|c| c.first().cloned()).unwrap_or_default() } else { s.camera.clone() };
+                if !chosen.is_empty() && self.ffmpeg_ok {
+                    let key = (chosen.clone(), s.camera_mirror);
+                    if self.cam_preview.as_ref().map(|p| p.key != key).unwrap_or(true) {
+                        // close the old one first: a webcam can't be opened twice
+                        drop(self.cam_preview.take());
+                        self.cam_preview = crate::campreview::CamPreview::start(s, &chosen, s.camera_mirror);
+                        self.cam_tex = None;
+                    }
+                }
+                let (pr, _) = ui.allocate_exact_size(Vec2::new(480.0, 270.0), Sense::hover());
+                ui.painter().rect_filled(pr, 8.0, Color32::BLACK);
+                let mut shown = false;
+                if let Some(p) = &self.cam_preview {
+                    if let Some((n, px)) = p.frame.lock().clone() {
+                        if self.cam_tex.as_ref().map(|t| t.0 != n).unwrap_or(true) {
+                            let img = egui::ColorImage::from_rgba_unmultiplied([crate::campreview::W, crate::campreview::H], &px);
+                            match &mut self.cam_tex {
+                                Some((num, t)) => {
+                                    t.set(img, egui::TextureOptions::LINEAR);
+                                    *num = n;
+                                }
+                                None => self.cam_tex = Some((n, ui.ctx().load_texture("cam-preview", img, egui::TextureOptions::LINEAR))),
+                            }
+                        }
+                    }
+                    if let Some((_, t)) = &self.cam_tex {
+                        session_ui::paint_tex(ui.painter(), pr, t.id(), egui::CornerRadius::same(8));
+                        shown = true;
+                    }
+                    if !shown {
+                        let msg = p.error.lock().clone().unwrap_or_else(|| "Starting camera…".into());
+                        ui.painter().text(pr.center(), egui::Align2::CENTER_CENTER, msg, FontId::proportional(13.0), th().muted);
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                } else {
+                    ui.painter().text(pr.center(), egui::Align2::CENTER_CENTER, if self.ffmpeg_ok { "No webcam found" } else { "Camera needs ffmpeg" }, FontId::proportional(13.0), th().muted);
+                }
+                ui.add_space(8.0);
+                let cams: Vec<String> = match ui.data(|d| d.get_temp::<Vec<String>>(egui::Id::new("cams"))) {
+                    Some(c) => c,
+                    None => {
+                        let c = video::list_cameras(s);
+                        ui.data_mut(|d| d.insert_temp(egui::Id::new("cams"), c.clone()));
+                        c
+                    }
+                };
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Webcam").color(th().muted));
+                    let shown = if s.camera.is_empty() { cams.first().cloned().unwrap_or_else(|| "No webcam found".into()) } else { s.camera.clone() };
+                    egui::ComboBox::from_id_salt("cam-pick").width(340.0).selected_text(shown).show_ui(ui, |ui| {
+                        for c in &cams {
+                            ui.selectable_value(&mut s.camera, c.clone(), c);
+                        }
+                    });
+                    if ui.button("Refresh").clicked() {
+                        ui.data_mut(|d| d.remove::<Vec<String>>(egui::Id::new("cams")));
+                    }
+                });
+                toggle_row(ui, &mut s.camera_mirror, "Mirror", "Flip the picture horizontally, for everyone watching");
+                ui.label(RichText::new("Changes apply the next time you turn the camera on.").small().color(th().faint));
+            }
+        });
     }
 
     fn tab_dev(&mut self, ui: &mut egui::Ui) {
@@ -2698,7 +2806,7 @@ impl App {
 
     /// DISKURT_UI_STATE (testing/screenshots): comma-separated states opened once the session
     /// has loaded, e.g. `menu:4`, `hover:4`, `picker`, `profile:2`, `settings:appearance`, `home`, `voice:5`.
-    fn apply_ui_state(&mut self) {
+    fn apply_ui_state(&mut self, ctx: &egui::Context) {
         let Some(spec) = self.ui_state.clone() else { return };
         let ready = self.client.as_ref().map(|c| !c.session.lock().messages.is_empty()).unwrap_or(false);
         if !ready && !spec.contains("settings") && !spec.contains("home") {
@@ -2730,6 +2838,7 @@ impl App {
                 "settings" => {
                     self.show_settings = true;
                     self.tab = match v {
+                        "camera" => Tab::Camera,
                         "voice" => Tab::Voice,
                         "screen" => Tab::Screen,
                         "notifications" => Tab::Notifications,
@@ -2741,6 +2850,7 @@ impl App {
                     };
                 }
                 "type" => self.chat_input = v.to_string(),
+                "search" => ctx.data_mut(|d| d.insert_temp(egui::Id::new("search-run"), v.replace('+', " "))),
                 _ => {}
             }
         }
@@ -2849,7 +2959,7 @@ impl eframe::App for App {
             self.style_key = key;
         }
         self.paint_background(ctx);
-        self.apply_ui_state();
+        self.apply_ui_state(ctx);
         let fullscreen = is_fullscreen();
         if self.s.custom_titlebar && !fullscreen {
             self.title_bar(ctx);
@@ -2873,6 +2983,9 @@ impl eframe::App for App {
         }
         if self.mode == home::Mode::Server && self.client.is_none() {
             self.mode = home::Mode::Lobby;
+        }
+        if !(self.show_settings && self.tab == Tab::Camera) {
+            self.cam_preview = None;
         }
         if self.show_settings {
             self.settings_page(ctx);
@@ -2933,6 +3046,6 @@ impl eframe::App for App {
         self.s.save();
         self.leave();
         self.peer.shutdown();
-        crate::files::clear_cache();
+        crate::files::trim_cache();
     }
 }

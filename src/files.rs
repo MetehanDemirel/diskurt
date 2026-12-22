@@ -163,10 +163,9 @@ impl FileService {
 }
 
 /// Session-only cache for hosted files (deleted on exit).
+/// Downloaded chat files (images, videos…), kept between sessions so they don't download again.
 pub fn cache_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("diskurt-cache-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&d);
-    d
+    crate::settings::sub_dir("cache")
 }
 
 pub fn cache_path(id: u64, name: &str) -> PathBuf {
@@ -174,8 +173,30 @@ pub fn cache_path(id: u64, name: &str) -> PathBuf {
     cache_dir().join(format!("{id}_{safe}"))
 }
 
-pub fn clear_cache() {
-    let _ = std::fs::remove_dir_all(cache_dir());
+/// Keep the cache under 2 GB: oldest files go first. Also removes the old per-session temp
+/// caches older versions left behind.
+pub fn trim_cache() {
+    const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+    if let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("diskurt-cache-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(cache_dir())
+        .map(|rd| rd.flatten().filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))).collect())
+        .unwrap_or_default();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.0);
+    for (_, len, p) in files {
+        if total <= LIMIT {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total -= len;
+        }
+    }
 }
 
 pub fn kind(name: &str) -> &'static str {

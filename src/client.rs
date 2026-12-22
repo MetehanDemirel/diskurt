@@ -930,6 +930,14 @@ fn fetch_hosted(files: &Arc<FileService>, ctrl_tx: &Sender<Vec<u8>>, id: u64, na
         return;
     }
     let path = crate::files::cache_path(id, name);
+    // already downloaded in an earlier session: use it as is
+    if std::fs::metadata(&path).map(|m| m.len() == size && size > 0).unwrap_or(false) {
+        let t = crate::files::Transfer::new(name.to_string(), size, false, Some(path));
+        t.done.store(size, std::sync::atomic::Ordering::Relaxed);
+        t.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        files.downloads.lock().insert(id, t);
+        return;
+    }
     let Ok(f) = std::fs::File::create(&path) else { return };
     let t = crate::files::Transfer::new(name.to_string(), size, false, Some(path));
     files.downloads.lock().insert(id, t.clone());

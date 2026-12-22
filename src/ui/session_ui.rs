@@ -507,7 +507,9 @@ impl App {
         let mut acts: Vec<Act> = Vec::new();
         if !self.fullscreen {
             self.sidebar(ctx, &mut acts);
-            if self.s.show_members && matches!(self.view, View::Text(_)) {
+            if let (Some(q), View::Text(_)) = (App::search_active(ctx), self.view) {
+                self.search_panel(ctx, &q);
+            } else if self.s.show_members && matches!(self.view, View::Text(_)) {
                 self.member_list(ctx);
             }
         }
@@ -604,12 +606,17 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (i, label) in &mons {
                     let sel = self.s.monitor == *i && self.s.capture != "camera";
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(136.0, 84.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(176.0, 96.0), Sense::click());
                     let p = ui.painter();
                     p.rect_filled(r, 8.0, if sel { th().accent.gamma_multiply(0.25) } else { th().panel });
-                    p.rect_stroke(r, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { th().accent } else { th().border }), egui::StrokeKind::Inside);
-                    p.text(r.center() - Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, ic::MONITOR, FontId::new(26.0, FontFamily::Name("icons".into())), if sel { th().strong } else { th().muted });
-                    p.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(11.5), th().text);
+                    p.rect_stroke(r, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { th().accent } else if resp.hovered() { th().muted } else { th().border }), egui::StrokeKind::Inside);
+                    p.text(r.center() - Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, ic::MONITOR, icon_font(26.0), if sel { th().strong } else { th().muted });
+                    // "Screen 1" on top, "1920×1080 · main" under it
+                    let (name, rest) = label.split_once(" · ").unwrap_or((label.as_str(), ""));
+                    p.text(r.center() + Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, name, semibold_font(14.0), th().strong);
+                    if !rest.is_empty() {
+                        p.text(r.center() + Vec2::new(0.0, 30.0), Align2::CENTER_CENTER, rest, FontId::proportional(12.0), th().muted);
+                    }
                     if resp.clicked() {
                         self.s.monitor = *i;
                         if self.s.capture == "camera" {
@@ -1116,20 +1123,19 @@ impl App {
                         // a clear gap so they read as two buttons
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.columns(2, |cols| {
-                            let big = |ui: &mut egui::Ui, glyph: &str, on: bool, tip: &str, enabled: bool| -> bool {
-                                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), if enabled { Sense::click() } else { Sense::hover() });
+                            let big = |ui: &mut egui::Ui, glyph: &str, on: bool, tip: &str, enabled: bool| -> egui::Response {
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                                 let bg = if on { th().accent } else if resp.hovered() && enabled { th().active.to_opaque() } else { th().hover.to_opaque() };
                                 ui.painter().rect_filled(r, 6.0, bg);
-                                ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), if on { Color32::WHITE } else if enabled { th().text } else { th().faint });
-                                resp.on_hover_text(tip).clicked()
+                                ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), if on { Color32::WHITE } else if enabled { th().text } else { RED.gamma_multiply(0.8) });
+                                resp.on_hover_text(tip)
                             };
                             let cam_off = self.s.camera_disabled && !camming;
-                            let cam_tip = if camming { "Turn Off Camera" } else if cam_off { "Camera disabled · right-click to enable" } else { "Turn On Camera · right-click to disable" };
-                            if big(&mut cols[0], if cam_off { ic::VIDEO_OFF } else { ic::VIDEO }, camming, cam_tip, self.ffmpeg_ok && !cam_off) {
+                            let cam_tip = if camming { "Turn Off Camera" } else if cam_off { "Camera disabled · right-click to enable" } else { "Turn On Camera · right-click for options" };
+                            let cr = big(&mut cols[0], if cam_off { ic::VIDEO_OFF } else { ic::VIDEO }, camming, cam_tip, self.ffmpeg_ok && !cam_off);
+                            if cr.clicked() && self.ffmpeg_ok {
                                 acts.push(Act::Camera);
                             }
-                            let cam_rect = cols[0].min_rect();
-                            let cr = cols[0].interact(cam_rect, egui::Id::new("cam-btn-menu"), Sense::click());
                             cr.context_menu(|ui| {
                                 if menu_item(ui, if self.s.camera_disabled { ic::VIDEO } else { ic::VIDEO_OFF }, if self.s.camera_disabled { "Enable Camera" } else { "Disable Camera" }, if self.s.camera_disabled { th().text } else { RED }) {
                                     self.s.camera_disabled = !self.s.camera_disabled;
@@ -1138,8 +1144,12 @@ impl App {
                                     }
                                     ui.close_menu();
                                 }
+                                if menu_item(ui, ic::SETTINGS, "Camera Settings", th().text) {
+                                    acts.push(Act::Settings(Tab::Camera));
+                                    ui.close_menu();
+                                }
                             });
-                            if big(&mut cols[1], ic::MONITOR_UP, streaming, if streaming { "Stop Streaming" } else { "Share Your Screen" }, self.ffmpeg_ok) {
+                            if big(&mut cols[1], ic::MONITOR_UP, streaming, if streaming { "Stop Streaming" } else { "Share Your Screen" }, self.ffmpeg_ok).clicked() && self.ffmpeg_ok {
                                 acts.push(Act::Stream);
                             }
                         });
@@ -1584,7 +1594,12 @@ impl App {
         let files = c.files.clone();
         let compact = self.s.compact;
         let pins: Vec<&Message> = msgs.iter().filter(|m| m.pinned).collect();
-        let query = self.msg_search.clone().unwrap_or_default().to_lowercase();
+        let (all_users, all_channels, server_name): (Vec<UserInfo>, Vec<Channel>, String) = {
+            let ss = c.session.lock();
+            let mut u: Vec<UserInfo> = ss.users.values().cloned().collect();
+            u.sort_by_key(|x| x.name.to_lowercase());
+            (u, ss.channels.clone(), ss.server_name())
+        };
         let mut link_act: Option<chat::LinkAct> = None;
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(th().bg)).show(ctx, |ui| {
@@ -1606,14 +1621,7 @@ impl App {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let mut q = self.msg_search.clone().unwrap_or_default();
-                    let r = ui.allocate_ui_with_layout(Vec2::new(200.0, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| chat::search_box(ui, &mut q, "Search", 200.0)).inner;
-                    if r.changed() {
-                        self.msg_search = if q.is_empty() { None } else { Some(q) };
-                    }
-                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
-                        r.request_focus();
-                    }
+                    self.search_box(ui, &all_users, &all_channels, &server_name);
                     ui.add_space(8.0);
                     if icon_btn(ui, ic::USERS, if self.s.show_members { th().strong } else { th().muted }, if self.s.show_members { "Hide Member List" } else { "Show Member List" }).clicked() {
                         self.s.show_members = !self.s.show_members;
@@ -1625,13 +1633,13 @@ impl App {
                 });
             }
 
-            // search results / pins drawer
-            if !query.is_empty() || self.show_pins {
+            // pins drawer (search results have their own panel on the right)
+            if self.show_pins {
                 egui::Frame::new().fill(th().panel).inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let list: Vec<&Message> = if !query.is_empty() { msgs.iter().filter(|m| m.text.to_lowercase().contains(&query) || m.name.to_lowercase().contains(&query) || m.file.as_ref().map(|f| f.name.to_lowercase().contains(&query)).unwrap_or(false)).collect() } else { pins.clone() };
+                    let list: Vec<&Message> = pins.clone();
                     ui.horizontal(|ui| {
-                        ui.label(semibold(if !query.is_empty() { format!("{} RESULTS", list.len()) } else { format!("PINNED · {}", list.len()) }, 11.5).color(th().faint));
+                        ui.label(semibold(format!("PINNED · {}", list.len()), 11.5).color(th().faint));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Close").clicked() {
                                 self.msg_search = None;
@@ -1648,7 +1656,7 @@ impl App {
                             }
                         }
                         if list.is_empty() {
-                            ui.label(RichText::new(if !query.is_empty() { "Nothing found in this channel's loaded history." } else { "No pinned messages yet — hover a message and click the pin." }).color(th().muted));
+                            ui.label(RichText::new("No pinned messages yet — right-click a message to pin it.").color(th().muted));
                         }
                     });
                 });
@@ -1783,6 +1791,12 @@ impl App {
                         if compact {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(avatar_sz, 20.0), Sense::hover());
                             ui.painter().text(r.right_center() - Vec2::new(2.0, 0.0), Align2::RIGHT_CENTER, clock(m.ts, self.s.clock24), FontId::proportional(11.0), th().faint);
+                            ui.add_space(6.0);
+                            let (ar, aresp) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::click());
+                            draw_avatar(ui.painter(), ar.center(), 20.0, cid_for_color, color, &m.name, false, None, th().bg);
+                            if aresp.clicked() && author.is_some() {
+                                self.profile_card = Some((m.from, ar.right_top() + Vec2::new(8.0, 0.0)));
+                            }
                         } else if grouped {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(avatar_sz, 18.0), Sense::hover());
                             if ui.rect_contains_pointer(Rect::from_x_y_ranges(full.x_range(), r.y_range())) {
@@ -2511,8 +2525,10 @@ impl App {
                         if let Some(c) = cat {
                             ctx.data_mut(|d| d.insert_temp(scroll_id.with("cat"), c));
                             let name = sections.iter().find(|s| s.0 == c).map(|s| s.1).unwrap_or("");
-                            let bar = Rect::from_min_size(out.inner_rect.min, Vec2::new(out.inner_rect.width(), 30.0));
-                            if out.state.offset.y > 4.0 {
+                            // reaches a few px above the list: egui lets content draw a little past
+                            // the scroll area's edge (clip margin), which showed emoji slivers
+                            let bar = Rect::from_min_max(out.inner_rect.min - Vec2::new(0.0, 6.0), egui::pos2(out.inner_rect.right() + 4.0, out.inner_rect.top() + 30.0));
+                            if out.state.offset.y > 1.0 {
                                 ui.painter().rect_filled(bar, 0.0, th().card.to_opaque());
                                 ui.painter().text(bar.left_center() + Vec2::new(2.0, 0.0), Align2::LEFT_CENTER, name.to_uppercase(), semibold_font(12.0), th().muted);
                             }
@@ -3181,6 +3197,10 @@ impl App {
                             if self.s.camera_disabled && camming {
                                 acts.push(Act::Camera);
                             }
+                            ui.close_menu();
+                        }
+                        if menu_item(ui, ic::SETTINGS, "Camera Settings", th().text) {
+                            acts.push(Act::Settings(Tab::Camera));
                             ui.close_menu();
                         }
                     });
